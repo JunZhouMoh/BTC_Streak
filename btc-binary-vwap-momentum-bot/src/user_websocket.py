@@ -368,7 +368,7 @@ _HTML = """<!DOCTYPE html>
             };
             var marketAnchorSource = sourceMap[b.btc_market_anchor_source] || (b.btc_market_anchor_source || "pending");
             var selectedFeed = b.btc_feed_source || "chainlink";
-            var chainlinkLabel = selectedFeed === "chainlink" ? "Selected feed (Polymarket RTDS)" : "Polymarket RTDS";
+            var chainlinkLabel = selectedFeed === "chainlink" ? "Selected feed (Polymarket PolyBolt)" : "Polymarket PolyBolt";
             var binanceLabel = selectedFeed === "binance" ? "Selected feed (Binance)" : "Binance";
             var chainlinkPrice = (b.btc_current_price > 0) ? ("$" + esc(numFmt(b.btc_current_price, 2))) : "\u2014";
             var binancePrice = (b.binance_current_price > 0) ? ("$" + esc(numFmt(b.binance_current_price, 2))) : "\u2014";
