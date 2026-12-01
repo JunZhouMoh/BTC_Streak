@@ -90,10 +90,10 @@ from src.btc_volume_feed import BTCVolumeFeed
 GAMMA_API = "https://gamma-api.polymarket.com"
 CRYPTO_PRICE_API = "https://polymarket.com/api/crypto/crypto-price"
 WSS_URL = "wss://ws-subscriptions-clob.polymarket.com/ws/market"
-# Chainlink RTDS provides BTC/USD TWAP (Time-Weighted Average Price)
+# PolyBolt supplies Chainlink BTC/USD spot prices.
 # Resolution source: https://data.chain.link/streams/btc-usd-twap-60s-streams
 # Markets resolve to UP if TWAP >= price at range start, otherwise DOWN
-CHAINLINK_RTDS_URL = "wss://ws-live-data.polymarket.com"
+CHAINLINK_POLYBOLT_URL = "wss://ws-live-v2.polymarket.com/ws"
 BINANCE_BTC_WSS_URL = "wss://stream.binance.com:9443/ws/btcusdt@trade"
 STREAK_END_LOOKBACK_SEC = 6 * 60 * 60
 
@@ -175,15 +175,14 @@ class MarketState:
     connected: bool = False
     last_update: float = 0.0
     
-    # Chainlink BTC/USD TWAP price tracking
-    # Resolution: Market UP if TWAP >= opening_price, otherwise DOWN
+    # BTC reference price tracking (Chainlink spot via PolyBolt or Binance)
     btc_anchor_price: float = 0.0    # Opening price (price at market start)
     btc_market_anchor_price: float = 0.0  # Fixed anchor for current market (reset only on new market)
     btc_market_anchor_source: str = "none"  # none | fallback_tick | feed_tick | official_ptb
-    btc_current_price: float = 0.0   # Latest Chainlink TWAP (Time-Weighted Average Price)
-    btc_last_update: float = 0.0     # Timestamp of last TWAP update
-    btc_anchor_history: deque = field(default_factory=lambda: deque(maxlen=5))  # Recent TWAP/anchor samples
-    btc_connected: bool = False      # Chainlink RTDS connection status
+    btc_current_price: float = 0.0   # Latest BTC reference price
+    btc_last_update: float = 0.0     # Local time of last price update
+    btc_anchor_history: deque = field(default_factory=lambda: deque(maxlen=5))  # Recent price/anchor samples
+    btc_connected: bool = False      # BTC price feed connection status
     btc_feed_source: str = "chainlink"  # chainlink | binance
     btc_window_moves: deque = field(default_factory=lambda: deque(maxlen=50))  # Completed window abs moves
     btc_current_window_min_usd: float = 0.0
@@ -209,7 +208,7 @@ class Position:
     hedge_contracts: int = 0
     hedge_price: float = 0.0
     min_price_seen: float = 0.0  # Lowest price after entry (for drawdown tracking)
-    btc_price_at_entry: float = 0.0    # Chainlink BTC/USD TWAP when order was submitted
+    btc_price_at_entry: float = 0.0    # BTC reference price when order was submitted
     btc_anchor_at_entry: float = 0.0   # BTC opening price at order submission (used for market resolution)
     entry_mode: str = "normal"        # normal | volume_eval_mode | mode_60s | mode_40s | mode_30s | mode_20s | manual
     mode_legs: List[Dict[str, Any]] = field(default_factory=list)  # [{mode, contracts, entry_price}]
@@ -228,10 +227,10 @@ class TradeRecord:
     timestamp: float
     max_drawdown_abs: float = 0.0   # Max absolute price drop from entry
     max_drawdown_pct: float = 0.0   # Max percentage drawdown from entry
-    btc_price_at_entry: float = 0.0        # Chainlink BTC/USD TWAP when order was submitted
-    btc_anchor_price_at_entry: float = 0.0 # BTC opening price at submission (market resolution is based on TWAP >= opening price)
-    btc_price_at_close: float = 0.0        # Chainlink BTC/USD TWAP used at market close
-    btc_diff_from_anchor: float = 0.0      # btc_price_at_close - btc_anchor_price_at_entry (TWAP movement from opening)
+    btc_price_at_entry: float = 0.0        # BTC reference price when order was submitted
+    btc_anchor_price_at_entry: float = 0.0 # BTC opening price at submission
+    btc_price_at_close: float = 0.0        # BTC reference price used at market close
+    btc_diff_from_anchor: float = 0.0      # BTC price movement from opening
     entry_mode: str = "unknown"           # Copied from Position.entry_mode
     mode_breakdown: Dict[str, Dict[str, float]] = field(default_factory=dict)  # mode -> {trigger_count,wins,losses,total_pnl_usd}
 
@@ -1206,6 +1205,10 @@ class ChainlinkPriceClient:
         market_duration_sec: int,
         feed_source: str = "chainlink",
         feed_url: Optional[str] = None,
+        api_key: str = "",
+        api_secret: str = "",
+        api_passphrase: str = "",
+        chainlink_api_key: str = "",
     ):
         self.state = state
         self._market_duration = int(market_duration_sec)
@@ -1214,8 +1217,12 @@ class ChainlinkPriceClient:
         source = (feed_source or "chainlink").strip().lower()
         self._feed_source = source if source in {"chainlink", "binance"} else "chainlink"
         self._feed_url = feed_url or (
-            CHAINLINK_RTDS_URL if self._feed_source == "chainlink" else BINANCE_BTC_WSS_URL
+            CHAINLINK_POLYBOLT_URL if self._feed_source == "chainlink" else BINANCE_BTC_WSS_URL
         )
+        self._api_key = api_key
+        self._api_secret = api_secret
+        self._api_passphrase = api_passphrase
+        self._chainlink_api_key = chainlink_api_key
         self.running = False
         self._ws = None
         self._ping_task: Optional[asyncio.Task] = None
@@ -1349,6 +1356,44 @@ class ChainlinkPriceClient:
                     f"BTC market anchor set from official PTB: ${price:,.2f} (market {slug})"
                 )
     
+    async def _subscribe_polybolt(self, ws):
+        auth = {
+            "op": "auth",
+            "rid": "btc-auth",
+            "auth": {
+                "apiKey": self._api_key,
+                "secret": self._api_secret,
+                "passphrase": self._api_passphrase,
+            },
+            "chainlink_api_key": self._chainlink_api_key,
+        }
+        await ws.send(json.dumps(auth))
+        await self._polybolt_ack(ws, "authed", "btc-auth")
+        await ws.send(json.dumps({
+            "op": "subscribe",
+            "rid": "btc-subscribe",
+            "subscriptions": [{
+                "channel": "price.crypto",
+                "filter": {"symbol": "btcusd", "provider": "chainlink"},
+            }],
+        }))
+        await self._polybolt_ack(ws, "subscribed", "btc-subscribe")
+
+    @staticmethod
+    async def _polybolt_ack(ws, expected_op: str, request_id: str):
+        message = await asyncio.wait_for(ws.recv(), timeout=10)
+        data = json.loads(message)
+        if not isinstance(data, dict):
+            raise ValueError("Invalid PolyBolt acknowledgement")
+        if data.get("op") == "error":
+            raise ValueError(f"PolyBolt request failed: {data.get('code', 'unknown_error')}")
+        if data.get("op") != expected_op or data.get("rid") != request_id:
+            raise ValueError(f"Unexpected PolyBolt {expected_op} acknowledgement")
+        if expected_op == "subscribed" and (
+            data.get("channel") != "price.crypto" or data.get("provider") != "chainlink"
+        ):
+            raise ValueError("PolyBolt did not subscribe to the requested Chainlink price")
+
     async def connect(self):
         """Connect to BTC price stream. Always on."""
         self.running = True
@@ -1358,22 +1403,12 @@ class ChainlinkPriceClient:
             try:
                 async with websockets.connect(self._feed_url) as ws:
                     self._ws = ws
-                    self.state.btc_connected = True
                     self._last_msg_time = time.time()
-                    logger.info(f"BTC feed connected ({self._feed_source}): {self._feed_url}")
 
                     if self._feed_source == "chainlink":
-                        subscribe_msg = json.dumps({
-                            "action": "subscribe",
-                            "subscriptions": [
-                                {
-                                    "topic": "crypto_prices_chainlink",
-                                    "type": "*",
-                                    "filters": ""
-                                }
-                            ]
-                        })
-                        await ws.send(subscribe_msg)
+                        await self._subscribe_polybolt(ws)
+                    self._last_msg_time = time.time()
+                    logger.info(f"BTC feed subscribed ({self._feed_source}): {self._feed_url}")
                     
                     # Start ping task and watchdog
                     self._ping_task = asyncio.create_task(self._ping_loop(ws))
@@ -1383,8 +1418,9 @@ class ChainlinkPriceClient:
                         async for message in ws:
                             if not self.running:
                                 break
-                            self._last_msg_time = time.time()
-                            self._handle_message(message)
+                            if self._handle_message(message):
+                                self._last_msg_time = time.time()
+                                self.state.btc_connected = True
                     finally:
                         watchdog_task.cancel()
                         try:
@@ -1407,6 +1443,8 @@ class ChainlinkPriceClient:
                     logger.warning(f"BTC feed error: {e}, reconnecting in 5s...")
                     await asyncio.sleep(5)
             finally:
+                self._ws = None
+                self.state.btc_connected = False
                 if self._ping_task and not self._ping_task.done():
                     self._ping_task.cancel()
                     try:
@@ -1416,14 +1454,14 @@ class ChainlinkPriceClient:
                     self._ping_task = None
     
     async def _watchdog(self, ws):
-        """Force-close WebSocket if no messages received for DATA_TIMEOUT seconds."""
+        """Force-close WebSocket if no valid price arrives for DATA_TIMEOUT seconds."""
         try:
             while self.running:
                 await asyncio.sleep(5)
                 silence = time.time() - self._last_msg_time
                 if silence > self.DATA_TIMEOUT:
                     logger.warning(
-                        f"RTDS Chainlink watchdog: no data for {silence:.0f}s, forcing reconnect"
+                        f"BTC feed watchdog: no valid prices for {silence:.0f}s, forcing reconnect"
                     )
                     self.state.btc_connected = False
                     await ws.close()
@@ -1440,17 +1478,33 @@ class ChainlinkPriceClient:
             data = json.loads(message)
 
             if self._feed_source == "chainlink":
-                topic = data.get("topic", "")
-                if topic != "crypto_prices_chainlink":
-                    return
-
-                payload = data.get("payload", {}) if isinstance(data, dict) else {}
+                if not isinstance(data, dict):
+                    return False
+                if data.get("op") == "error":
+                    logger.error("PolyBolt price feed error: %s", data.get("code", "unknown_error"))
+                    return False
+                if data.get("channel") != "price.crypto":
+                    return False
+                payload = data.get("payload", {})
+                if not isinstance(payload, dict) or payload.get("source") != "chainlink":
+                    return False
                 symbol = str(payload.get("symbol", ""))
                 if not self._is_btc_symbol(symbol):
-                    return
-
-                price = float(payload.get("value", 0))
+                    return False
+                if data.get("snapshot"):
+                    points = payload.get("data", [])
+                    if not isinstance(points, list) or not points:
+                        return False
+                    payload = max(points, key=lambda point: float(point.get("timestamp", 0)))
+                price = float(payload.get("full_accuracy_value") or payload.get("value", 0))
                 ts_ms = payload.get("timestamp") or 0
+                if not ts_ms:
+                    return False
+                price_ts = float(ts_ms) / 1000.0
+                if not math.isfinite(price_ts) or abs(time.time() - price_ts) > self.DATA_TIMEOUT:
+                    return False
+                if price_ts < self._last_price_ts:
+                    return False
             else:
                 # Binance trade stream payload: {"e":"trade","s":"BTCUSDT","p":"...","T":...}
                 # Binance bookTicker payload: {"s":"BTCUSDT","b":"...","a":"...","E":...}
@@ -1469,8 +1523,8 @@ class ChainlinkPriceClient:
                         price = bid or ask
                 ts_ms = data.get("T") or data.get("E") or 0
 
-            if price <= 0:
-                return
+            if not math.isfinite(price) or price <= 0:
+                return False
             
             # Use feed timestamp (ms) for precise boundary detection.
             # Chainlink uses payload timestamp; Binance uses T (trade time) or E (event time).
@@ -1595,9 +1649,11 @@ class ChainlinkPriceClient:
                 self.state.btc_anchor_history[-1] = history_row
             else:
                 self.state.btc_anchor_history.append(history_row)
+            return True
             
-        except (json.JSONDecodeError, ValueError, KeyError, TypeError):
-            pass
+        except (json.JSONDecodeError, ValueError, KeyError, TypeError, AttributeError):
+            logger.warning("Invalid BTC price feed message")
+            return False
     
     async def _ping_loop(self, ws):
         """Send ping every 5 seconds to keep connection alive."""
@@ -1635,18 +1691,6 @@ class ChainlinkPriceClient:
         
         if self._ws:
             try:
-                if self._feed_source == "chainlink":
-                    unsub_msg = json.dumps({
-                        "action": "unsubscribe",
-                        "subscriptions": [
-                            {
-                                "topic": "crypto_prices_chainlink",
-                                "type": "*",
-                                "filters": ""
-                            }
-                        ]
-                    })
-                    await self._ws.send(unsub_msg)
                 await self._ws.close(code=1000, reason="Normal shutdown")
                 logger.info("BTC feed closed gracefully")
             except Exception as e:
@@ -5886,6 +5930,10 @@ class LiveTradingBot:
             self.config.market.duration_sec,
             feed_source=feed_source,
             feed_url=(feed_url_override or None),
+            api_key=self.config.polymarket.api_key,
+            api_secret=self.config.polymarket.api_secret,
+            api_passphrase=self.config.polymarket.api_passphrase,
+            chainlink_api_key=getattr(feed_cfg, "chainlink_api_key", ""),
         )
         self._chainlink_task = asyncio.create_task(self.chainlink_client.connect())
         source_name = "Chainlink" if self.state.btc_feed_source == "chainlink" else "Binance"
@@ -7662,7 +7710,7 @@ class LiveTradingBot:
                 except Exception:
                     pass
             
-            # Gracefully close Chainlink RTDS WebSocket
+            # Gracefully close BTC price WebSocket
             if self.chainlink_client:
                 await self.chainlink_client.disconnect()
             if self._chainlink_task:
