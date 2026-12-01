@@ -214,6 +214,7 @@ class BTCPriceFeedConfig:
     """BTC price feed source configuration."""
     provider: str = "chainlink"  # chainlink | binance
     ws_url: str = ""
+    chainlink_api_key: str = field(default="", repr=False)
 
 
 @dataclass
@@ -486,6 +487,7 @@ def load_config(config_path: Optional[str] = None) -> Config:
     btc_price_feed = BTCPriceFeedConfig(
         provider=str(btc_feed_data.get("provider", "chainlink")).strip().lower(),
         ws_url=str(btc_feed_data.get("ws_url", "")).strip(),
+        chainlink_api_key=os.getenv("CHAINLINK_API_KEY", "").strip(),
     )
     
     # Polymarket (from env only - secrets)
@@ -639,6 +641,16 @@ def validate_config(config: Config) -> list:
 
     if config.btc_price_feed.provider not in {"chainlink", "binance"}:
         errors.append("btc_price_feed.provider must be 'chainlink' or 'binance'")
+    if config.btc_price_feed.provider == "chainlink":
+        if not config.btc_price_feed.chainlink_api_key:
+            errors.append("CHAINLINK_API_KEY not set (required for PolyBolt Chainlink prices)")
+        if not live_trading:
+            if not config.polymarket.api_key:
+                errors.append("POLY_API_KEY not set (required for PolyBolt Chainlink prices)")
+            if not config.polymarket.api_secret:
+                errors.append("POLY_API_SECRET not set (required for PolyBolt Chainlink prices)")
+            if not config.polymarket.api_passphrase:
+                errors.append("POLY_API_PASSPHRASE not set (required for PolyBolt Chainlink prices)")
 
     if config.web_dashboard.enabled:
         if not (1 <= config.web_dashboard.port <= 65535):
