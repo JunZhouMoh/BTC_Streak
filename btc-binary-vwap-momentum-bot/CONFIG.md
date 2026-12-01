@@ -1,4 +1,4 @@
-﻿# BTC Configuration Guide
+# BTC Configuration Guide
 
 This file documents the BTC bot settings in `config.json`.
 
@@ -23,7 +23,7 @@ The bot aligns Chainlink anchor resets, market discovery, and elapsed-time logic
 "enabled": false
 ```
 
-**When `true`:** the bot still connects to market WebSockets, RTDS Chainlink, runs the dashboard, and evaluates the same entry rules. **No** orders are sent to Polymarket, **no** User WebSocket for fills, **no** auto-redeemer loop. Entries are logged as instant hypothetical fills at **best ask + `entry.price_offset`**, subject to `max_entry_price` and the same contract sizing as live. Optional hedge is simulated as a placed GTD with id `SIM-HEDGE` (no on-chain or CLOB effect).
+**When `true`:** the bot still connects to market WebSockets and the configured BTC price feed, runs the dashboard, and evaluates the same entry rules. **No** orders are sent to Polymarket, **no** User WebSocket for fills, **no** auto-redeemer loop. Entries are logged as instant hypothetical fills at **best ask + `entry.price_offset`**, subject to `max_entry_price` and the same contract sizing as live. Optional hedge is simulated as a placed GTD with id `SIM-HEDGE` (no on-chain or CLOB effect).
 
 ```
 "separate_trading_log": true,
@@ -40,7 +40,23 @@ If `separate_trading_log` is **true**, simulated P&L and trades are written only
 
 The main `trading_log_path` JSON also includes a **`summary`** block (totals and win rate) on each save, for both live and sim logs.
 
-**Credentials:** With `simulation.enabled` true, `PRIVATE_KEY` and Polymarket API keys in `.env` are **not** required. You can still set Telegram tokens for notifications.
+**Credentials:** With `simulation.enabled` true, `PRIVATE_KEY` is not required. The default Chainlink price feed still requires CLOB API credentials and a Chainlink key, as described below. You can still set Telegram tokens for notifications.
+
+## btc_price_feed -- BTC reference price
+
+The default provider is `chainlink`, using Polymarket PolyBolt's `price.crypto`
+Chainlink BTC/USD spot feed. Set `POLY_API_KEY`, `POLY_API_SECRET`,
+`POLY_API_PASSPHRASE`, and `CHAINLINK_API_KEY` in `.env`, including for
+simulation. The Chainlink key is the **Username** of your
+[Chainlink Data Streams credentials](https://app.chain.link/); see the
+[PolyBolt documentation](https://docs.polymarket.com/api-reference/live-data/overview).
+Never commit these credentials.
+
+Alternatively, set `"btc_price_feed": {"provider": "binance"}` in
+`config.json` to use the direct Binance BTC/USDT trade stream. Binance
+availability depends on your network and region. `BTC_PRICE_WSS_URL` or
+`btc_price_feed.ws_url` overrides the selected provider's WebSocket URL and
+must use the corresponding protocol.
 
 ---
 
