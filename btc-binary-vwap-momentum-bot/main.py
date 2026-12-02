@@ -4044,6 +4044,11 @@ class Dashboard:
                         "line": f"✅ [next] {direction} ${amount:.2f} | {contracts:.2f} contracts @ {price:.4f}",
                         "entry_mode": "manual_next_now",
                     })
+                elif status == "unknown":
+                    trading["recent_trades"].insert(0, {
+                        "line": f"⚠️ [next] {direction} ${amount:.2f} outcome unknown - reconcile before retrying",
+                        "entry_mode": "manual_next_now",
+                    })
                 else:
                     error = result.get("error", "Unknown")
                     trading["recent_trades"].insert(0, {
@@ -7622,6 +7627,20 @@ class LiveTradingBot:
                     f"Next-now buy executed successfully: {direction} "
                     f"contracts={result.contracts_filled} price={result.avg_price:.4f}"
                 )
+            elif result.was_timeout:
+                error_msg = (
+                    "outcome unknown; reconcile position before retrying "
+                    f"(confirmed fills: {result.contracts_filled})"
+                )
+                self.dashboard.manual_buy_live_status = f"error: next buy {error_msg}"
+                self.dashboard.next_window_order_result = {
+                    "status": "unknown",
+                    "direction": direction,
+                    "amount_usd": amount_usd,
+                    "error": error_msg,
+                    "timestamp": time.time(),
+                }
+                logger.error(f"Next-now buy {error_msg}: {result.error}")
             else:
                 error_msg = result.error or "Unknown error"
                 self.dashboard.manual_buy_live_status = f"error: next buy failed - {error_msg}"
@@ -7729,6 +7748,9 @@ class LiveTradingBot:
                     await self._btc_volume_task
                 except:
                     pass
+
+            if self.executor:
+                await self.executor.close()
             
             await self.telegram.send_message("🛑 Bot stopped")
             await self.telegram.close()
