@@ -60,6 +60,7 @@ class HedgePosition:
     contracts: int
     hedge_order_placed: bool = False
     hedge_order_id: str = ""
+    hedge_submission_unknown: bool = False
     hedge_contracts_filled: int = 0
     hedged: bool = False  # True when fully filled
 
@@ -131,6 +132,9 @@ class HedgeManager:
             return HedgeResult(success=False, error="No position set")
         
         pos = self._position
+
+        if pos.hedge_submission_unknown:
+            return HedgeResult(success=False, error="Hedge order outcome unknown; reconcile before retrying")
         
         # DUPLICATE PROTECTION
         if pos.hedge_order_placed:
@@ -171,46 +175,27 @@ class HedgeManager:
         hedge_logger.info(f"  Max Retries: {self.config.max_retries}")
         hedge_logger.info("-" * 40)
         
-        from py_clob_client.clob_types import OrderArgs, OrderType
-        from py_clob_client.order_builder.constants import BUY
-        
         last_error = ""
-        expiration = str(int(time.time()) + 3600)  # 1 hour, market resolves before this
+        expiration = int(time.time()) + 3600  # 1 hour, market resolves before this
         
         for attempt in range(1, self.config.max_retries + 1):
             hedge_logger.info(f"ATTEMPT {attempt}/{self.config.max_retries}")
             
             try:
-                # Create signed order
-                signed_order = await asyncio.to_thread(
-                    self.executor._client.create_order,
-                    OrderArgs(
-                        price=self.config.hedge_price,
-                        size=pos.contracts,
-                        side=BUY,
-                        token_id=pos.opposite_token_id,
-                        expiration=expiration
-                    )
+                success, order_id, response = await self.executor.place_limit_order(
+                    token_id=pos.opposite_token_id,
+                    price=self.config.hedge_price,
+                    size=pos.contracts,
+                    side="BUY",
+                    order_type="GTD",
+                    expiration=expiration,
                 )
-                
-                # Post as GTD
-                response = await asyncio.to_thread(
-                    self.executor._client.post_order,
-                    signed_order,
-                    OrderType.GTD
-                )
-                
-                # Parse response
-                if isinstance(response, dict):
-                    success = response.get("success", False)
-                    order_id = response.get("orderID", "")
-                    status = response.get("status", "")
-                    error_msg = response.get("errorMsg", "")
-                else:
-                    success = getattr(response, 'success', False)
-                    order_id = getattr(response, 'orderID', "")
-                    status = getattr(response, 'status', "")
-                    error_msg = getattr(response, 'errorMsg', "")
+                status = response.get("status", "")
+                error_msg = response.get("errorMsg", "") or response.get("error", "")
+                if response.get("outcome_unknown"):
+                    pos.hedge_submission_unknown = True
+                    logger.error("Hedge order outcome unknown; reconcile before retrying: %s", error_msg)
+                    return HedgeResult(success=False, attempts=attempt, error="Hedge order outcome unknown; reconcile before retrying")
                 
                 hedge_logger.info(f"  Response: success={success}, status={status}, orderID={order_id[:30] if order_id else 'N/A'}")
                 
@@ -246,9 +231,8 @@ class HedgeManager:
                 last_error = str(e)
                 hedge_logger.error(f"  ❌ Exception: {last_error}")
                 logger.error(f"Hedge attempt {attempt} error: {last_error}")
-                
-                if attempt < self.config.max_retries:
-                    await asyncio.sleep(self.config.retry_delay_ms / 1000)
+                pos.hedge_submission_unknown = True
+                return HedgeResult(success=False, attempts=attempt, error="Hedge order outcome unknown; reconcile before retrying")
         
         # All attempts failed
         hedge_logger.error(f"HEDGE FAILED after {self.config.max_retries} attempts: {last_error}")
