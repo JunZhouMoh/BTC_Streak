@@ -554,7 +554,7 @@ def validate_config(config: Config) -> list:
             errors.append("PRIVATE_KEY must start with 0x")
 
         # Proxy wallet check
-        if config.polymarket.signature_type in [1, 2]:
+        if config.polymarket.signature_type in [1, 2, 3]:
             if not config.polymarket.funder_address:
                 errors.append(f"SIGNATURE_TYPE={config.polymarket.signature_type} requires FUNDER_ADDRESS")
 
