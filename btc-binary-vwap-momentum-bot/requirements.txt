@@ -1,6 +1,6 @@
 # Polymarket CLOB
 py-clob-client>=0.16.0
-py-clob-client-v2>=1.2.2,<2.0
+polymarket-client>=0.20.1,<0.21
 
 # Blockchain redemption
 web3>=6.0.0
