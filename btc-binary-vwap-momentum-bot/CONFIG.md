@@ -115,6 +115,15 @@ These parameters control **which signals the bot acts on**. Think of them as fil
 
 ## entry -- How to execute orders
 
+Live orders use the Polymarket unified SDK. It verifies that `SIGNATURE_TYPE`
+matches the wallet derived from `PRIVATE_KEY` and `FUNDER_ADDRESS`; proxy,
+Safe, and deposit wallets require a funder address. Existing deposit wallets
+must already be deployed: the bot does not deploy wallets automatically.
+Live order execution currently supports the production CLOB on chain 137.
+After deploying the updated bot, reinstall dependencies and restart it.
+If an order's submission outcome is unknown, reconcile it on Polymarket
+before submitting another order.
+
 These parameters control **order mechanics**: how much to bet, how aggressively to fill, and what to do on failure.
 
 ```
