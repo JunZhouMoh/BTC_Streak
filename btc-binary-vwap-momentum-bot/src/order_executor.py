@@ -19,16 +19,22 @@ import math
 import time
 import json
 import uuid
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime
+from decimal import Decimal
 from typing import Optional, Dict, Any, Tuple, List
 
-##from py_clob_client.client import ClobClient
-##from py_clob_client.clob_types import OrderArgs, ApiCreds, OrderType
-from py_clob_client.clob_types import ApiCreds, OrderType
-from py_clob_client_v2 import ClobClient, OrderArgs, PartialCreateOrderOptions
+from eth_account import Account
+from polymarket import ApiKeyCreds, SecureClient
+from polymarket._internal.actions.relayer.deployed import fetch_deployed_sync
+from polymarket._internal.environment import PRODUCTION_CONFIG
+from polymarket._internal.wallet import try_classify_wallet_type
+from polymarket.clients._transport import SyncTransport
+from polymarket.errors import RequestRejectedError
+from polymarket.models.clob.relayer import RelayerTransactionType
 
-from py_clob_client.order_builder.constants import BUY, SELL
+BUY = "BUY"
+SELL = "SELL"
 
 logger = logging.getLogger("btc_live.executor")
 
@@ -79,6 +85,14 @@ def _is_auth_error(message: str) -> bool:
         or "unauthorized/invalid api key" in text
         or "unauthorized" in text and "api key" in text
     )
+
+
+def _deposit_wallet_is_deployed(wallet: str) -> bool:
+    transport = SyncTransport(base_url=PRODUCTION_CONFIG.relayer_url)
+    try:
+        return fetch_deployed_sync(transport, address=wallet, type=RelayerTransactionType.WALLET)
+    finally:
+        transport.close()
 
 
 @dataclass
@@ -145,7 +159,7 @@ class OrderExecutor:
         self.simulation_mode = simulation_mode
 
         # Initialize client
-        self._client: Optional[ClobClient] = None
+        self._client: Optional[SecureClient] = None
         self._initialized = False
         
         # Stats
@@ -163,28 +177,36 @@ class OrderExecutor:
             order_logger.info(f"  Host: {self.clob_host}")
             order_logger.info(f"  Chain ID: {self.chain_id}")
             order_logger.info(f"  Signature Type: {self.signature_type}")
-            order_logger.info(f"  Funder Address: {self.funder_address}")
-            order_logger.info(f"  API Key: {self.api_key[:8]}...")
-            order_logger.info(f"  API Key Length: {len(self.api_key)}")
-            order_logger.info(f"  API Secret Length: {len(self.api_secret)}")
-            order_logger.info(f"  API Passphrase Length: {len(self.api_passphrase)}")
-            
-            self._client = ClobClient(
-                host=self.clob_host,
-                key=self.private_key,
-                chain_id=self.chain_id,
-                signature_type=self.signature_type,
-                funder=self.funder_address
+            if self.chain_id != 137 or self.clob_host.rstrip("/") != "https://clob.polymarket.com":
+                raise ValueError("The unified SDK currently supports only the production CLOB on chain 137")
+            wallet_types = {0: "EOA", 1: "POLY_PROXY", 2: "GNOSIS_SAFE", 3: "DEPOSIT_WALLET"}
+            expected_wallet_type = wallet_types.get(self.signature_type)
+            if expected_wallet_type is None:
+                raise ValueError("Unsupported SIGNATURE_TYPE")
+            if self.signature_type != 0 and not self.funder_address:
+                raise ValueError("FUNDER_ADDRESS is required for a contract wallet")
+            signer = Account.from_key(self.private_key).address
+            wallet = self.funder_address or signer
+            wallet_type = try_classify_wallet_type(
+                signer=signer, wallet=wallet, config=PRODUCTION_CONFIG.wallet_derivation
             )
-            
-            # Set API credentials
-            api_creds = ApiCreds(
-                api_key=self.api_key,
-                api_secret=self.api_secret,
-                api_passphrase=self.api_passphrase
+            if wallet_type != expected_wallet_type:
+                raise ValueError(
+                    f"SIGNATURE_TYPE={self.signature_type} does not match the signer and funder wallet"
+                )
+            if wallet_type == "DEPOSIT_WALLET" and not await asyncio.to_thread(_deposit_wallet_is_deployed, wallet):
+                raise ValueError("Deposit wallet is not deployed; automatic wallet deployment is disabled")
+            api_creds = ApiKeyCreds(
+                apiKey=self.api_key,
+                secret=self.api_secret,
+                passphrase=self.api_passphrase,
             )
-            self._client.set_api_creds(api_creds)
-            
+            self._client = await asyncio.to_thread(
+                SecureClient.create,
+                private_key=self.private_key,
+                wallet=wallet,
+                credentials=api_creds,
+            )
             self._initialized = True
             logger.info("CLOB client initialized")
             order_logger.info("CLOB CLIENT INITIALIZED SUCCESSFULLY")
@@ -195,6 +217,12 @@ class OrderExecutor:
             logger.error(f"CLOB client init error: {e}")
             order_logger.error(f"CLOB CLIENT INIT FAILED: {e}")
             return False
+
+    async def close(self) -> None:
+        if self._client:
+            await asyncio.to_thread(self._client.close)
+            self._client = None
+            self._initialized = False
     
     def _calculate_contracts(self, amount_usd: float, price: float, min_contracts: int = MIN_CONTRACTS) -> int:
         """
@@ -357,7 +385,7 @@ class OrderExecutor:
             # Use CLOB API to get orderbook
             book = await asyncio.to_thread(
                 self._client.get_order_book,
-                token_id
+                token_id=token_id
             )
             
             elapsed = (time.time() - start_time) * 1000
@@ -399,7 +427,7 @@ class OrderExecutor:
             
         except Exception as e:
             logger.error(f"Error getting best bid: {e}")
-            order_logger.error(f"ORDERBOOK ERROR: {e} | book_type={type(book).__name__}")
+            order_logger.error(f"ORDERBOOK ERROR: {e}")
             return None
     
     async def get_best_ask(self, token_id: str) -> Optional[float]:
@@ -421,7 +449,7 @@ class OrderExecutor:
             # Use CLOB API to get orderbook
             book = await asyncio.to_thread(
                 self._client.get_order_book,
-                token_id
+                token_id=token_id
             )
             
             elapsed = (time.time() - start_time) * 1000
@@ -463,7 +491,7 @@ class OrderExecutor:
             
         except Exception as e:
             logger.error(f"Error getting best ask: {e}")
-            order_logger.error(f"ORDERBOOK ASK ERROR: {e} | book_type={type(book).__name__}")
+            order_logger.error(f"ORDERBOOK ASK ERROR: {e}")
             return None
     
     async def place_fak_order(
@@ -471,7 +499,7 @@ class OrderExecutor:
         token_id: str,
         price: float,
         size: int,
-        side: int = BUY,
+        side: str = BUY,
     ) -> Tuple[bool, str, Dict]:
         """
         Place a FAK (Fill-And-Kill) order.
@@ -499,69 +527,60 @@ class OrderExecutor:
         order_logger.info(f"  Value: ${order_value:.2f}")
         order_logger.info(f"  Type: FAK (Fill-And-Kill)")
         
+        return await self.place_limit_order(token_id, price, size, side, order_type="FAK")
+
+    async def place_limit_order(
+        self,
+        token_id: str,
+        price: float,
+        size: int,
+        side: str,
+        order_type: str,
+        expiration: Optional[int] = None,
+    ) -> Tuple[bool, str, Dict]:
+        if not self._client:
+            return False, "", {"error": "Client not initialized"}
         start_time = time.time()
-        
         try:
-            # py_clob_client_v2 can create and post in one call.
-            sign_start = time.time()
-            response = await asyncio.to_thread(
-                self._client.create_and_post_order,
-                OrderArgs(
-                    token_id=token_id,
-                    price=price,
-                    size=size,
-                    side=side,
-                ),
-                None,
-                OrderType.FAK,
+            signed_order = await asyncio.to_thread(
+                self._client.create_limit_order,
+                token_id=token_id,
+                price=str(price),
+                size=size,
+                side=side,
+                expiration=expiration,
             )
-            sign_elapsed = (time.time() - sign_start) * 1000
-            order_logger.debug(f"  Order signed in {sign_elapsed:.0f}ms")
-            post_elapsed = 0.0
-            total_elapsed = (time.time() - start_time) * 1000
-            
-            # Handle response
-            if isinstance(response, dict):
-                success = response.get("success", False)
-                order_id = response.get("orderID", "")
-                status = response.get("status", "")
-                error_msg = response.get("errorMsg", "")
-                taking_amount = response.get("takingAmount", "")
-                making_amount = response.get("makingAmount", "")
-            else:
-                success = getattr(response, 'success', False)
-                order_id = getattr(response, 'orderID', "")
-                status = getattr(response, 'status', "")
-                error_msg = getattr(response, 'errorMsg', "")
-                taking_amount = getattr(response, 'takingAmount', "")
-                making_amount = getattr(response, 'makingAmount', "")
-            
-            self.orders_placed += 1
-            
-            order_logger.info(f"ORDER RESPONSE:")
-            order_logger.info(f"  Success: {success}")
-            order_logger.info(f"  Order ID: {order_id[:40] if order_id else 'N/A'}...")
-            order_logger.info(f"  Status: {status}")
-            if taking_amount:
-                order_logger.info(f"  Taking Amount: {taking_amount}")
-            if making_amount:
-                order_logger.info(f"  Making Amount: {making_amount}")
-            if error_msg:
-                order_logger.warning(f"  Error: {error_msg}")
-            order_logger.info(f"  Latency: sign={sign_elapsed:.0f}ms, post={post_elapsed:.0f}ms, total={total_elapsed:.0f}ms")
-            order_logger.info("-" * 50)
-            
-            logger.info(f"Order placed: {success}, ID: {order_id[:20] if order_id else 'N/A'}...")
-            
-            return success, order_id, response if isinstance(response, dict) else {"success": success, "orderID": order_id, "status": status}
-            
         except Exception as e:
-            elapsed = (time.time() - start_time) * 1000
-            logger.error(f"Order placement error: {e}")
-            order_logger.error(f"ORDER FAILED: {e}")
-            order_logger.error(f"  Elapsed: {elapsed:.0f}ms")
-            order_logger.info("-" * 50)
+            logger.error("Order signing failed: %s", e)
             return False, "", {"error": str(e)}
+        if order_type == "FAK":
+            # Time-in-force is not part of the signed EIP-712 order.
+            signed_order = replace(signed_order, order_type="FAK")
+        elif order_type != "GTD" or expiration is None:
+            return False, "", {"error": "Unsupported order type or missing expiration"}
+
+        try:
+            response = await asyncio.to_thread(self._client.post_order, signed_order)
+        except RequestRejectedError as e:
+            logger.error("Order rejected: %s", e)
+            return False, "", {"error": f"status_code={e.status}: {e}", "outcome_unknown": e.status >= 500}
+        except Exception as e:
+            logger.error("Order submission failed; outcome unknown: %s", e)
+            return False, "", {"error": str(e), "outcome_unknown": True}
+
+        self.orders_placed += 1
+        if not response.ok:
+            logger.warning("Order rejected: %s", response.message)
+            return False, "", {"error": response.message}
+        result = {
+            "success": True,
+            "orderID": str(response.order_id),
+            "status": response.status,
+            "takingAmount": str(response.taking_amount),
+            "makingAmount": str(response.making_amount),
+        }
+        order_logger.info("Order accepted: %s in %.0fms", response.status, (time.time() - start_time) * 1000)
+        return True, str(response.order_id), result
     
     async def cancel_order(self, order_id: str) -> bool:
         """Cancel an order."""
@@ -569,10 +588,10 @@ class OrderExecutor:
             return False
         
         try:
-            await asyncio.to_thread(
-                self._client.cancel,
-                order_id
-            )
+            response = await asyncio.to_thread(self._client.cancel_order, order_id=order_id)
+            if order_id not in response.canceled:
+                order_logger.warning("Cancel rejected: %s", response.not_canceled.get(order_id, "not confirmed"))
+                return False
             logger.info(f"Order cancelled: {order_id[:20]}...")
             order_logger.info(f"  ✅ Cancelled order: {order_id[:30]}...")
             return True
@@ -597,12 +616,12 @@ class OrderExecutor:
             # Используем batch cancel если доступен
             resp = await asyncio.to_thread(
                 self._client.cancel_orders,
-                order_ids
+                order_ids=order_ids
             )
             
             # Парсим ответ
-            cancelled = resp.get('canceled', []) if isinstance(resp, dict) else []
-            not_cancelled = resp.get('not_canceled', {}) if isinstance(resp, dict) else {}
+            cancelled = resp.canceled
+            not_cancelled = resp.not_canceled
             
             for oid in order_ids:
                 if oid in cancelled:
@@ -637,11 +656,11 @@ class OrderExecutor:
             # Пробуем получить ордер через API
             order = await asyncio.to_thread(
                 self._client.get_order,
-                order_id
+                order_id=order_id
             )
             
             if order:
-                size_matched = getattr(order, 'size_matched', None) or order.get('size_matched', 0)
+                size_matched = order.size_matched
                 filled = int(float(size_matched)) if size_matched else 0
                 order_logger.info(f"    Order {order_id[:20]}... filled: {filled} contracts")
                 return filled
@@ -753,7 +772,7 @@ class OrderExecutor:
         )
         
         # Calculate order price once
-        order_price = initial_price + config.price_offset
+        order_price = float(Decimal(str(initial_price)) + Decimal(str(config.price_offset)))
         
         # Check max price limit
         if order_price > config.max_entry_price:
@@ -816,7 +835,7 @@ class OrderExecutor:
                 error_msg = response.get("errorMsg", "") or response.get("error", "")
 
                 # Invalid/mismatched API creds are deterministic; retries will not help.
-                if _is_auth_error(error_msg):
+                if not response.get("outcome_unknown") and _is_auth_error(error_msg):
                     last_error = (
                         "Auth failed (401 Unauthorized/Invalid api key). "
                         "Check POLY_API_KEY / POLY_API_SECRET / POLY_API_PASSPHRASE as a matching set."
@@ -849,7 +868,7 @@ class OrderExecutor:
                 # status_code=400/etc = API ответил чётко = ордер НЕ исполнился
                 # ============================================================
                 
-                is_network_timeout = False
+                is_network_timeout = bool(response.get("outcome_unknown"))
                 
                 # Проверяем status_code в ошибке PolyApiException
                 if "status_code=None" in error_msg:
@@ -860,7 +879,7 @@ class OrderExecutor:
                     is_network_timeout = True
                 
                 if is_network_timeout:
-                    last_error = f"🛑 STOP: Network timeout (status_code=None) - order status UNKNOWN. No retry."
+                    last_error = "STOP: Order submission outcome unknown. Reconcile before retrying."
                     order_logger.error(f"  {last_error}")
                     logger.error(last_error)
                     
@@ -897,6 +916,14 @@ class OrderExecutor:
             if status == "matched":
                 # Order matched: infer share fill from response amounts robustly.
                 filled = self._extract_filled_contracts(response, order_size)
+                if filled <= 0:
+                    return OrderResult(
+                        success=False, contracts_filled=contracts_bought,
+                        avg_price=total_cost / contracts_bought if contracts_bought else 0,
+                        total_cost=total_cost, attempts=attempt,
+                        error="Matched FAK order has no fill amount; reconcile before retrying",
+                        was_timeout=True,
+                    )
                 
                 if filled > order_size:
                     order_logger.warning(f"  ⚠️ OVERFILL: got {filled}, ordered {order_size}")
@@ -924,8 +951,14 @@ class OrderExecutor:
                 
                 logger.info(f"Filled: {filled} @ {fill_price:.2f} (total: {contracts_bought}/{contracts_needed})")
             else:
-                order_logger.info(f"  Status: {status} (not matched)")
-                logger.info("No fill at this price level")
+                logger.error("FAK order accepted with status %s; fill outcome unknown", status)
+                return OrderResult(
+                    success=False, contracts_filled=contracts_bought,
+                    avg_price=total_cost / contracts_bought if contracts_bought else 0,
+                    total_cost=total_cost, attempts=attempt,
+                    error=f"FAK order status {status}; reconcile before retrying",
+                    was_timeout=True,
+                )
             
             attempt_elapsed = (time.time() - attempt_start) * 1000
             order_logger.info(f"  Attempt time: {attempt_elapsed:.0f}ms")
@@ -1002,7 +1035,7 @@ class OrderExecutor:
         if not websocket_price or websocket_price <= 0:
             return OrderResult(success=False, error="Could not get sell price")
 
-        order_price = max(0.001, float(websocket_price) - float(config.price_offset))
+        order_price = max(0.001, float(Decimal(str(websocket_price)) - Decimal(str(config.price_offset))))
         sold = 0
         proceeds = 0.0
         attempt = 0
@@ -1031,7 +1064,7 @@ class OrderExecutor:
 
             if not success:
                 error_msg = response.get("errorMsg", "") or response.get("error", "")
-                if _is_auth_error(error_msg):
+                if not response.get("outcome_unknown") and _is_auth_error(error_msg):
                     return OrderResult(
                         success=False,
                         contracts_filled=sold,
@@ -1044,7 +1077,7 @@ class OrderExecutor:
                         ),
                     )
 
-                if "status_code=None" in error_msg:
+                if response.get("outcome_unknown") or "status_code=None" in error_msg:
                     return OrderResult(
                         success=False,
                         contracts_filled=sold,
@@ -1060,9 +1093,25 @@ class OrderExecutor:
                 continue
 
             status = response.get("status", "")
+            if status != "matched":
+                return OrderResult(
+                    success=False, contracts_filled=sold,
+                    avg_price=(proceeds / sold) if sold else 0.0,
+                    total_cost=proceeds, attempts=attempt,
+                    error=f"FAK sell status {status}; reconcile before retrying",
+                    was_timeout=True,
+                )
             filled = 0
             if status == "matched":
                 filled = self._extract_filled_contracts(response, order_size)
+                if filled <= 0:
+                    return OrderResult(
+                        success=False, contracts_filled=sold,
+                        avg_price=(proceeds / sold) if sold else 0.0,
+                        total_cost=proceeds, attempts=attempt,
+                        error="Matched FAK sell has no fill amount; reconcile before retrying",
+                        was_timeout=True,
+                    )
 
             if filled > 0:
                 sold += filled
