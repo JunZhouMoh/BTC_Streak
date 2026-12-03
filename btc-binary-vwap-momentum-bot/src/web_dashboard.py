@@ -47,6 +47,7 @@ _HTML = """<!DOCTYPE html>
     .mode-grid { display: grid; gap: 0.55rem; }
     .mode-box { border: 1px solid var(--border); border-radius: 8px; padding: 0.55rem; }
     .mode-title { color: var(--blue); font-size: 0.8rem; margin-bottom: 0.35rem; }
+    summary.mode-title { cursor: pointer; }
     .btn { background: #1f6feb; color: #fff; border: 0; border-radius: 7px; padding: 0.35rem 0.6rem; cursor: pointer; font-size: 0.8rem; }
     .btn.secondary { background: #30363d; }
     .status { color: var(--muted); font-size: 0.78rem; }
@@ -83,7 +84,7 @@ _HTML = """<!DOCTYPE html>
     function boolHtml(v){ if(v===true) return '\u2713'; if(v===false) return '\u2717'; return '\u2014'; }
     function readNum(id,f){ var el=document.getElementById(id); if(!el) return f; var v=parseFloat(el.value); return isNaN(v)?f:v; }
     function readInt(id,f){ var el=document.getElementById(id); if(!el) return f; var v=parseInt(el.value,10); return isNaN(v)?f:v; }
-    function requestJson(method,url,payload,onDone){ var r=new XMLHttpRequest(); r.open(method,url,true); if(payload!==null&&payload!==undefined){ r.setRequestHeader('Content-Type','application/json'); } r.onreadystatechange=function(){ if(r.readyState!==4) return; if(r.status<200||r.status>=300) return; try{ var d=JSON.parse(r.responseText); if(onDone) onDone(d);}catch(e){} }; r.send(payload!==null&&payload!==undefined?JSON.stringify(payload):null); }
+    function requestJson(method,url,payload,onDone,onError){ var r=new XMLHttpRequest(); r.open(method,url,true); if(payload!==null&&payload!==undefined){ r.setRequestHeader('Content-Type','application/json'); } r.onreadystatechange=function(){ if(r.readyState!==4) return; if(r.status<200||r.status>=300){ if(onError){ var msg='HTTP '+r.status; try{ msg=JSON.parse(r.responseText).error||msg; }catch(e){} onError(msg); } return; } try{ var d=JSON.parse(r.responseText); if(onDone) onDone(d);}catch(e){ if(onError) onError('Invalid server response'); } }; r.send(payload!==null&&payload!==undefined?JSON.stringify(payload):null); }
 
   var streakAlertCfg=null;
   var streakReversalBotCfg=null;
@@ -160,15 +161,19 @@ _HTML = """<!DOCTYPE html>
     function renderStreakReversalBotPanel(){
       var box=document.getElementById('streakReversalBotPanel'); if(!box) return;
       var sb=streakReversalBotCfg||{};
+      var openGroups={};
+      box.querySelectorAll('details[data-streak-group]').forEach(function(group){
+        openGroups[group.getAttribute('data-streak-group')]=group.open;
+      });
       var h=[];
       h.push('<div class="row"><label>Global Reverse Enabled</label><input type="checkbox" id="srb_enabled" '+(sb.enabled?'checked':'')+'/></div>');
       h.push('<div class="row"><label>Global Continue Enabled</label><input type="checkbox" id="srb_same_direction_enabled" '+(sb.same_direction_enabled?'checked':'')+'/></div>');
       var prebuy=sb.prebuy_next_session||{};
-      h.push('<div style="border:1px solid #30363d;border-radius:6px;padding:0.5rem;margin:0.45rem 0;background:#0d1117"><div class="mode-title">Pre-buy Next Session</div>');
+      h.push('<details data-streak-group="prebuy"'+(openGroups.prebuy?' open':'')+' style="border:1px solid #30363d;border-radius:6px;padding:0.5rem;margin:0.45rem 0;background:#0d1117"><summary class="mode-title">Pre-buy Next Session</summary>');
       h.push('<div class="row"><label>Enabled</label><input type="checkbox" id="srb_prebuy_enabled" '+(prebuy.enabled?'checked':'')+'/></div>');
       h.push('<div class="row"><label>Time Left (sec)</label><input type="number" id="srb_prebuy_time_left" min="1" max="300" step="1" value="'+esc(prebuy.time_left_sec!=null?prebuy.time_left_sec:20)+'"/></div>');
       h.push('<div class="row"><label>Confirm Price</label><input type="number" id="srb_prebuy_confirmation_price" min="0.5" max="1" step="0.001" value="'+esc(prebuy.confirmation_price!=null?prebuy.confirmation_price:0.99)+'"/></div>');
-      h.push('<div style="font-size:0.72rem;color:#8b949e">If the current market direction reaches this price before the time limit, the bot projects the ending streak (+1 when direction continues) and sends an immediate next-window buy using that streak mode. Choose one direction (Reverse or Same) for the projected streak.</div></div>');
+      h.push('<div style="font-size:0.72rem;color:#8b949e">If the current market direction reaches this price before the time limit, the bot projects the ending streak (+1 when direction continues) and sends an immediate next-window buy using that streak mode. Choose one direction (Reverse or Same) for the projected streak.</div></details>');
       h.push('<div style="color:#8b949e;font-size:0.75rem;margin:0.35rem 0">Set each streak length from 1–10. Per-mode direction selects which enabled global strategy can trade.</div>');
       h.push('<div class="row"><label>Current Streak</label><span id="srb_current_streak">—</span></div>');
       h.push('<div style="margin-top:0.5rem"><strong style="color:#58a6ff;font-size:0.85rem">Modes (Streak Length → Buy Amount → Max Triggers):</strong></div>');
@@ -185,12 +190,17 @@ _HTML = """<!DOCTYPE html>
         var mt=mode.max_triggers!=null?mode.max_triggers:1;
         var direction=mode.direction||'global';
         var pairs=mode.time_left_price_pairs||[];
+        var gate=(sb.percentage_gates||{})[String(sl)]||{};
         
-        h.push('<div style="border:1px solid #30363d;border-radius:6px;padding:0.5rem;margin-top:0.35rem;background:#0d1117">');
-        h.push('<div class="mode-title">Streak '+sl+'</div>');
+        h.push('<details data-streak-group="mode-'+mi+'"'+(openGroups['mode-'+mi]?' open':'')+' style="border:1px solid #30363d;border-radius:6px;padding:0.5rem;margin-top:0.35rem;background:#0d1117">');
+        h.push('<summary class="mode-title">Streak '+sl+'</summary>');
         h.push('<div class="row"><label style="min-width:120px">Direction</label><select id="srb_mode_'+mi+'_direction" style="background:#161b22;border:1px solid #30363d;color:#e6edf3;border-radius:6px;padding:0.25rem 0.35rem"><option value="global"'+(direction==='global'?' selected':'')+'>Global</option><option value="reverse"'+(direction==='reverse'?' selected':'')+'>Reverse</option><option value="same"'+(direction==='same'?' selected':'')+'>Same direction</option><option value="both"'+(direction==='both'?' selected':'')+'>Both</option><option value="off"'+(direction==='off'?' selected':'')+'>Off</option></select></div>');
         h.push('<div class="row"><label style="min-width:120px">Buy Amount ($)</label><input type="number" id="srb_mode_'+mi+'_buy_amount_usd" step="0.1" min="0.1" value="'+esc(ba)+'" style="width:60px;background:#161b22;border:1px solid #30363d;color:#e6edf3;border-radius:6px;padding:0.25rem 0.35rem;"/></div>');
         h.push('<div class="row"><label style="min-width:120px">Max Triggers</label><input type="number" id="srb_mode_'+mi+'_max_triggers" step="1" min="1" value="'+esc(mt)+'" style="width:60px;background:#161b22;border:1px solid #30363d;color:#e6edf3;border-radius:6px;padding:0.25rem 0.35rem;" title="Max times this mode can trigger per market window"/></div>');
+        h.push('<div class="row"><label>Use End % Gate</label><input type="checkbox" id="srb_gate_'+mi+'_enabled" '+(gate.enabled?'checked':'')+'/></div>');
+        h.push('<div class="row"><label>Activate at or below X (%)</label><input type="number" id="srb_gate_'+mi+'_activate" min="0" max="100" step="0.1" value="'+esc(gate.activate_pct!=null?gate.activate_pct:0)+'"/></div>');
+        h.push('<div class="row"><label>Deactivate at or above Y (%)</label><input type="number" id="srb_gate_'+mi+'_deactivate" min="0" max="100" step="0.1" value="'+esc(gate.deactivate_pct!=null?gate.deactivate_pct:100)+'"/></div>');
+        h.push('<div id="srb_gate_'+mi+'_status" class="status">Gate status: waiting for update</div>');
         h.push('<div style="font-size:0.75rem;color:#8b949e;margin-top:0.35rem">Time Left Thresholds (sec):</div>');
         
         for(var pi=0;pi<Math.max(pairs.length,2);pi++){
@@ -200,7 +210,7 @@ _HTML = """<!DOCTYPE html>
           var en=pair.enabled!==false;
           h.push('<div style="margin-top:0.25rem;display:flex;gap:0.35rem;align-items:center"><input type="checkbox" id="srb_mode_'+mi+'_pair_'+pi+'_enabled" '+(en?'checked':'')+' style="transform:scale(0.9)"/> <input type="number" id="srb_mode_'+mi+'_pair_'+pi+'_time_left" step="1" min="0" value="'+esc(t)+'" placeholder="time" style="width:70px;background:#161b22;border:1px solid #30363d;color:#e6edf3;border-radius:4px;padding:0.2rem;font-size:0.75rem"/> <span style="color:#8b949e">→</span> <input type="number" id="srb_mode_'+mi+'_pair_'+pi+'_buy_price" step="0.01" min="0" max="1" value="'+esc(p)+'" placeholder="price" style="width:60px;background:#161b22;border:1px solid #30363d;color:#e6edf3;border-radius:4px;padding:0.2rem;font-size:0.75rem"/></div>');
         }
-        h.push('</div>');
+        h.push('</details>');
       }
 
       h.push('<div style="margin-top:0.75rem" class="row"><button class="btn" onclick="saveStreakReversalBotConfig()">Apply</button><button class="btn secondary" onclick="loadStreakReversalBotConfig()">Reload</button></div>');
@@ -221,7 +231,18 @@ _HTML = """<!DOCTYPE html>
       var status=document.getElementById('streakReversalBotStatus'); if(status) status.textContent='Applying...';
       var sb=streakReversalBotCfg||{};
       var modes=[];
+      var percentageGates={};
       for(var mi=0;mi<10;mi++){
+        var start=parseFloat(document.getElementById('srb_gate_'+mi+'_activate').value);
+        var stop=parseFloat(document.getElementById('srb_gate_'+mi+'_deactivate').value);
+        if(!Number.isFinite(start)||!Number.isFinite(stop)||start<0||stop>100||start>=stop){
+          if(status) status.textContent='Streak '+(mi+1)+': require 0 ≤ X < Y ≤ 100.';
+          return;
+        }
+        percentageGates[String(mi+1)]={
+          enabled:document.getElementById('srb_gate_'+mi+'_enabled').checked,
+          activate_pct:start, deactivate_pct:stop
+        };
         var dirEl=document.getElementById('srb_mode_'+mi+'_direction');
         var baEl=document.getElementById('srb_mode_'+mi+'_buy_amount_usd');
         var mtEl=document.getElementById('srb_mode_'+mi+'_max_triggers');
@@ -256,13 +277,15 @@ _HTML = """<!DOCTYPE html>
           time_left_sec:readInt('srb_prebuy_time_left',20),
           confirmation_price:readNum('srb_prebuy_confirmation_price',0.99)
         },
+        percentage_gates:percentageGates,
         modes:modes
       };
       requestJson('POST','/api/streak-reversal-bot',payload,function(resp){
         streakReversalBotCfg=resp||payload;
-        if(status) status.textContent='Applied';
         renderStreakReversalBotPanel();
-      });
+        var updatedStatus=document.getElementById('streakReversalBotStatus');
+        if(updatedStatus) updatedStatus.textContent='Applied';
+      },function(error){ if(status) status.textContent='Not applied: '+error; });
     }
 
     function renderHourlyDynamicStreaks(hourlyStats){
@@ -554,6 +577,17 @@ _HTML = """<!DOCTYPE html>
           var srbRun=document.getElementById('srb_current_streak');
           if(srbRun){ var ds=b.direction_streak||{}; srbRun.textContent=(ds.length>0&&ds.direction)?(ds.length+'x '+ds.direction):'none'; }
 
+          var gateStates=d.streak_percentage_gates||{};
+          for(var gi=0;gi<10;gi++){
+            var gateStatus=document.getElementById('srb_gate_'+gi+'_status');
+            var gateState=gateStates[String(gi+1)];
+            if(gateStatus){
+              gateStatus.textContent=!gateState||!gateState.enabled?'Gate: off':
+                (gateState.percentage==null?'Gate: inactive (no end-count data)':
+                'Gate: '+(gateState.active?'active':'inactive')+' · end chance '+gateState.percentage+'%');
+            }
+          }
+
           var streakEnds=(d.streak_end_counts&&d.streak_end_counts.length)?d.streak_end_counts:[];
           var streakEndLines=[];
           var summaryData=null;
@@ -747,7 +781,13 @@ def build_app(
     async def api_update_streak_reversal_bot(payload: Dict[str, Any] = Body(default={})):
       if not update_streak_reversal_bot:
         return JSONResponse(_sanitize_for_json(payload or {}))
-      return JSONResponse(_sanitize_for_json(update_streak_reversal_bot(payload or {})))
+      try:
+        return JSONResponse(_sanitize_for_json(update_streak_reversal_bot(payload or {})))
+      except ValueError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+      except OSError:
+        logger.exception("Could not save streak percentage gates")
+        return JSONResponse({"error": "Could not save percentage gates"}, status_code=500)
 
     @app.post("/api/manual-buy")
     async def api_manual_buy(payload: Dict[str, Any] = Body(default={})):
