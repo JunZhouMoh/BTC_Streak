@@ -77,6 +77,7 @@ from src.hedge_manager import HedgeManager, HedgeConfig as HedgeManagerConfig, H
 from src.auto_redeemer import AsyncAutoRedeemer
 from src.telegram_notifier import TelegramNotifier
 from src.path_utils import resolve_runtime_path
+from src.streak_percentage_gate import StreakPercentageGates
 try:
     # Current layout: UserWebSocket lives in websocket_client.
     from src.websocket_client import UserWebSocket
@@ -4169,6 +4170,7 @@ class LiveTradingBot:
         self._streak_last_counted_slug: str = ""
         self._streak_last_notified_count: int = 0
         self._streak_end_events: deque = deque()
+        self._streak_percentage_gates: Optional[StreakPercentageGates] = None
         self._manual_buy_next_payload: Optional[Dict[str, Any]] = None
         self._next_window_filled_position: Optional[Dict[str, Any]] = None
         self._streak_reversal_bot_last_trigger_slug: str = ""  # Track last triggered market to avoid duplicates
@@ -4247,6 +4249,21 @@ class LiveTradingBot:
         ]
         return sorted(selected, key=lambda row: int(row["length"]))
 
+    @staticmethod
+    def _streak_end_summary(length_counts: Dict[int, int]) -> List[Dict[str, Any]]:
+        summary = []
+        for length, count in sorted(length_counts.items()):
+            at_or_above = sum(n for candidate, n in length_counts.items() if candidate >= length)
+            if at_or_above:
+                percentage = count / at_or_above * 100
+                summary.append({
+                    "length": length,
+                    "total_ends": count,
+                    "pct_end_here": round(percentage, 1),
+                    "pct_end_here_raw": percentage,
+                })
+        return summary
+
     def _serialize_streak_end_counts(self) -> List[Dict[str, Any]]:
         self._prune_streak_end_events()
         end_counts: Dict[str, int] = {}
@@ -4280,31 +4297,11 @@ class LiveTradingBot:
         
         # Add percentage summary by streak length (ignoring direction)
         length_counts: Dict[int, int] = {}
-        total_ends = 0
         for row in rows:
             length = int(row.get("length", 0))
             count = int(row.get("ended_count", 0))
             length_counts[length] = length_counts.get(length, 0) + count
-            total_ends += count
-        
-        summary: List[Dict[str, Any]] = []
-        if total_ends > 0:
-            sorted_lengths = sorted(length_counts.keys())
-            for i, length in enumerate(sorted_lengths):
-                count = length_counts[length]
-                # Probability of ending at this length given it reached this length
-                # = count / (sum of all counts from this length onwards)
-                sum_from_this_length = sum(length_counts[l] for l in sorted_lengths[i:])
-                if sum_from_this_length > 0:
-                    pct_end_here = (count / sum_from_this_length) * 100
-                else:
-                    pct_end_here = 0.0
-                summary.append({
-                    "length": length,
-                    "total_ends": count,
-                    "pct_end_here": round(pct_end_here, 1),
-                    "pct_end_here_raw": pct_end_here,
-                })
+        summary = self._streak_end_summary(length_counts)
         
         srb = getattr(getattr(self.config, "streak_reversal_bot", None), "dynamic_mode", {}) or {}
         if not isinstance(srb, dict):
@@ -4341,6 +4338,20 @@ class LiveTradingBot:
             "sequence": sequence_str,
             "hourly_dynamic_stats": hourly_dynamic_stats,
         }]
+
+    def _refresh_streak_percentage_gates(self) -> None:
+        if self._streak_percentage_gates is None:
+            return
+        self._prune_streak_end_events()
+        counts: Dict[int, int] = {}
+        for _, key in self._streak_end_events:
+            try:
+                length = int(key.split("_", 1)[1])
+            except (ValueError, IndexError):
+                continue
+            counts[length] = counts.get(length, 0) + 1
+        percentages = {row["length"]: row["pct_end_here"] for row in self._streak_end_summary(counts)}
+        self._streak_percentage_gates.refresh(percentages)
 
     def get_streak_stats_range(self, start_ts: float, end_ts: float, by_hour: bool = False) -> Dict[str, Any]:
         """Get streak statistics for a specific time range and save to JSON.
@@ -4817,6 +4828,7 @@ class LiveTradingBot:
                     "enabled": False,
                     "same_direction_enabled": False,
                     "dynamic_mode": self._web_get_dynamic_streak_mode(None),
+                    "percentage_gates": self._streak_percentage_gates.settings() if self._streak_percentage_gates else {},
                     "modes": [
                         {
                             "streak_length": 2,
@@ -4881,6 +4893,7 @@ class LiveTradingBot:
                     "same_direction_enabled": bool(getattr(srb, "same_direction_enabled", False)),
                     "prebuy_next_session": prebuy_config,
                     "modes": clean_modes,
+                    "percentage_gates": self._streak_percentage_gates.settings() if self._streak_percentage_gates else {},
                     "dynamic_mode": self._web_get_dynamic_streak_mode(srb),
                     "timer_bot_ready": bool(self.timer_telegram and self.timer_telegram.enabled),
                 }
@@ -4902,6 +4915,7 @@ class LiveTradingBot:
                 "min_streak_length": int(max(1, int(getattr(srb, "min_streak_length", 3) or 3))),
                 "buy_amount_usd": float(getattr(srb, "buy_amount_usd", 50.0) or 50.0),
                 "time_left_price_pairs": clean_pairs,
+                "percentage_gates": self._streak_percentage_gates.settings() if self._streak_percentage_gates else {},
                 "dynamic_mode": self._web_get_dynamic_streak_mode(srb),
                 "timer_bot_ready": bool(self.timer_telegram and self.timer_telegram.enabled),
             }
@@ -4917,6 +4931,8 @@ class LiveTradingBot:
 
     def _web_update_streak_reversal_bot(self, payload: Dict[str, Any]) -> Dict[str, Any]:
         """Update streak reversal bot config from frontend."""
+        if not self.config or not getattr(self.config, "streak_reversal_bot", None):
+            raise ValueError("Streak bot is not initialized")
         try:
             if not self.config:
                 return self._web_get_streak_reversal_bot()
@@ -4926,6 +4942,10 @@ class LiveTradingBot:
                 return self._web_get_streak_reversal_bot()
             
             with self._config_lock:
+                if "percentage_gates" in payload:
+                    if self._streak_percentage_gates is None:
+                        raise ValueError("Percentage gates are not initialized")
+                    self._streak_percentage_gates.update(payload["percentage_gates"])
                 if "enabled" in payload:
                     srb.enabled = bool(payload.get("enabled"))
 
@@ -5076,6 +5096,8 @@ class LiveTradingBot:
                                 pass
                         # Always update, even if empty, to allow clearing pairs
                         srb.time_left_price_pairs = pairs
+        except (ValueError, OSError):
+            raise
         except Exception:
             logger.exception("Error updating streak_reversal_bot config")
         
@@ -5334,6 +5356,9 @@ class LiveTradingBot:
         if not matching_mode:
             logger.info(f"[SRB] No mode matches streak length {current_streak_length}")
             return
+
+        if self._streak_percentage_gates and not self._streak_percentage_gates.allows(current_streak_length):
+            return
         
         # Check trigger limit for this mode in current market
         mode_streak_length = int(matching_mode.get("streak_length", 2))
@@ -5482,6 +5507,9 @@ class LiveTradingBot:
             except (TypeError, ValueError):
                 continue
         if matching_mode is None:
+            return
+
+        if self._streak_percentage_gates and not self._streak_percentage_gates.allows(projected_length):
             return
 
         mode_direction = str(matching_mode.get("direction", "global")).strip().lower()
@@ -5741,6 +5769,14 @@ class LiveTradingBot:
                 console.print(f"[red]Config error: {err}[/red]")
             return False
 
+        try:
+            self._streak_percentage_gates = StreakPercentageGates(
+                resolve_runtime_path("data/streak_percentage_gates.json")
+            )
+        except (OSError, ValueError, json.JSONDecodeError):
+            logger.exception("Cannot load streak percentage gates; refusing to start")
+            return False
+
         # Initialize streak_reversal_bot config object if it doesn't exist
         if not hasattr(self.config, "streak_reversal_bot"):
             class StreakReversalBotConfig:
@@ -5799,6 +5835,7 @@ class LiveTradingBot:
                 console.print("[yellow]✓ Simulation stats: same file as live (trading_log.json)[/yellow]")
 
         self._rebuild_direction_streak_from_history()
+        self._refresh_streak_percentage_gates()
 
         # Initialize trading components
         console.print("[yellow]Initializing trading components...[/yellow]")
@@ -7208,6 +7245,9 @@ class LiveTradingBot:
                             "length": int(self._streak_count),
                         }
                         web_state["streak_end_counts"] = self._serialize_streak_end_counts()
+                        web_state["streak_percentage_gates"] = (
+                            self._streak_percentage_gates.status() if self._streak_percentage_gates else {}
+                        )
                         web_state["manual_buy_next"] = self._get_manual_buy_next_state()
                         web_state["next_window_order_result"] = self.dashboard.next_window_order_result
                         self._web_snapshot_holder.set(web_state)
@@ -7279,6 +7319,7 @@ class LiveTradingBot:
                     
                     # Check market end (быстрая операция - не выносим в task)
                     await self.check_market_end()
+                    self._refresh_streak_percentage_gates()
                     await self._check_streak_reversal_bot()
                     await self._check_streak_prebuy_next_session()
 
