@@ -178,6 +178,25 @@ These parameters control **order mechanics**: how much to bet, how aggressively 
 
 ---
 
+## Dashboard -- automatic trading blackout
+
+The web dashboard's **Automatic Trading Blackout** panel lets you pause
+automatic buys during one or more recurring daily time windows. Times use the
+bot/server's local timezone, shown in the panel. Window starts are inclusive,
+ends are exclusive, and overnight windows (for example 22:00–02:00) are
+supported. Manual dashboard buys remain available during a blackout.
+
+The settings are saved to `data/trading_blackout_schedule.json` and survive a
+restart. Blackouts prevent new automatic entries; they do not close positions
+that are already open.
+
+The **Streak Mode Performance** panel reports closed-trade count, wins, losses,
+win rate, and realized PnL separately for each streak length and direction
+(for example, `streak_3_reverse`). New trades are classified from this change
+onward; existing trades are not reclassified.
+
+---
+
 ## hedge -- Automatic hedging (advanced)
 
 Hedging places a cheap order on the **opposite** token after entry. If your main trade loses, the hedge may fill and partially offset the loss.
