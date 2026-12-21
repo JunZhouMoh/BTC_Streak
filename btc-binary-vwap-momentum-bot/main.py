@@ -78,6 +78,7 @@ from src.auto_redeemer import AsyncAutoRedeemer
 from src.telegram_notifier import TelegramNotifier
 from src.path_utils import resolve_runtime_path
 from src.streak_percentage_gate import StreakPercentageGates
+from src.trading_blackout_schedule import TradingBlackoutSchedule
 try:
     # Current layout: UserWebSocket lives in websocket_client.
     from src.websocket_client import UserWebSocket
@@ -211,7 +212,7 @@ class Position:
     min_price_seen: float = 0.0  # Lowest price after entry (for drawdown tracking)
     btc_price_at_entry: float = 0.0    # BTC reference price when order was submitted
     btc_anchor_at_entry: float = 0.0   # BTC opening price at order submission (used for market resolution)
-    entry_mode: str = "normal"        # normal | volume_eval_mode | mode_60s | mode_40s | mode_30s | mode_20s | manual
+    entry_mode: str = "normal"        # Includes strategy modes, streak_N_reverse/same, and manual
     mode_legs: List[Dict[str, Any]] = field(default_factory=list)  # [{mode, contracts, entry_price}]
 
 
@@ -3982,6 +3983,11 @@ class Dashboard:
         mode_stats = summary.get("win_rate_by_mode") if isinstance(summary, dict) else None
         if isinstance(mode_stats, dict):
             trading["win_rate_by_mode"] = mode_stats
+            trading["streak_mode_performance"] = {
+                mode: stats
+                for mode, stats in mode_stats.items()
+                if str(mode).startswith("streak_")
+            }
         if st.position:
             pos = st.position
             if pos.token_name == "UP" and self.state.up_token:
@@ -4171,6 +4177,7 @@ class LiveTradingBot:
         self._streak_last_notified_count: int = 0
         self._streak_end_events: deque = deque()
         self._streak_percentage_gates: Optional[StreakPercentageGates] = None
+        self._trading_blackout_schedule: Optional[TradingBlackoutSchedule] = None
         self._manual_buy_next_payload: Optional[Dict[str, Any]] = None
         self._next_window_filled_position: Optional[Dict[str, Any]] = None
         self._streak_reversal_bot_last_trigger_slug: str = ""  # Track last triggered market to avoid duplicates
@@ -4631,7 +4638,11 @@ class LiveTradingBot:
             return
 
         signal = f"BUY_{direction}"
-        self.dashboard.manual_signal_pending = f"{signal}|amount={amount_usd:.8f}"
+        signal_text = f"{signal}|amount={amount_usd:.8f}"
+        entry_mode = str(payload.get("entry_mode", "") or "").strip()
+        if entry_mode:
+            signal_text += f"|entry_mode={entry_mode}"
+        self.dashboard.manual_signal_pending = signal_text
         self.dashboard.manual_buy_live_status = (
             f"queued: {signal} ${amount_usd:.2f} (next window request)"
         )
@@ -4695,7 +4706,7 @@ class LiveTradingBot:
             market_slug=self.state.slug,
             btc_price_at_entry=btc_entry,
             btc_anchor_at_entry=btc_anchor,
-            entry_mode="manual_next_now",
+            entry_mode=str(pending.get("entry_mode", "") or "manual_next_now"),
         )
         self._simulation_log_entry(
             direction,
@@ -4714,6 +4725,22 @@ class LiveTradingBot:
             entry_price,
             self.state.slug,
         )
+
+    def _web_get_trading_blackout(self) -> Dict[str, Any]:
+        if not self._trading_blackout_schedule:
+            return {"enabled": False, "windows": [], "timezone": ""}
+        return self._trading_blackout_schedule.settings()
+
+    def _is_trading_blackout_active(self) -> bool:
+        return bool(
+            self._trading_blackout_schedule
+            and self._trading_blackout_schedule.status().get("blocked")
+        )
+
+    def _web_update_trading_blackout(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        if not self._trading_blackout_schedule:
+            raise ValueError("Trading blackout schedule is not initialized")
+        return self._trading_blackout_schedule.update(payload)
 
     def _web_get_indicator_controls(self) -> Dict[str, Any]:
         if not self.dashboard:
@@ -4834,6 +4861,7 @@ class LiveTradingBot:
                             "streak_length": 2,
                             "buy_amount_usd": 5.0,
                             "max_triggers": 1,
+                            "direction": "off",
                             "time_left_price_pairs": [
                                 {"time_left_sec": 300, "buy_price": 0.45, "enabled": True},
                             ]
@@ -4842,6 +4870,7 @@ class LiveTradingBot:
                             "streak_length": 3,
                             "buy_amount_usd": 10.0,
                             "max_triggers": 1,
+                            "direction": "off",
                             "time_left_price_pairs": [
                                 {"time_left_sec": 300, "buy_price": 0.45, "enabled": True},
                             ]
@@ -4850,6 +4879,7 @@ class LiveTradingBot:
                             "streak_length": 4,
                             "buy_amount_usd": 20.0,
                             "max_triggers": 1,
+                            "direction": "off",
                             "time_left_price_pairs": [
                                 {"time_left_sec": 300, "buy_price": 0.45, "enabled": True},
                             ]
@@ -4885,7 +4915,7 @@ class LiveTradingBot:
                             "streak_length": int(mode.get("streak_length", 2)),
                             "buy_amount_usd": float(mode.get("buy_amount_usd", 5.0)),
                             "max_triggers": int(mode.get("max_triggers", 1)),
-                            "direction": str(mode.get("direction", "global")).strip().lower(),
+                            "direction": str(mode.get("direction", "off")).strip().lower(),
                             "time_left_price_pairs": clean_pairs
                         })
                 return {
@@ -4975,9 +5005,9 @@ class LiveTradingBot:
                                     ba = float(mode.get("buy_amount_usd", 5.0))
                                     mt = int(mode.get("max_triggers", 1))
                                     if 1 <= sl <= 10 and ba > 0 and mt > 0:
-                                        direction = str(mode.get("direction", "global")).strip().lower()
+                                        direction = str(mode.get("direction", "off")).strip().lower()
                                         if direction not in {"global", "reverse", "same", "both", "off"}:
-                                            direction = "global"
+                                            direction = "off"
                                         mode_pairs_raw = mode.get("time_left_price_pairs", [])
                                         mode_pairs = []
                                         if isinstance(mode_pairs_raw, list):
@@ -5266,6 +5296,8 @@ class LiveTradingBot:
         if not reverse_enabled and not same_direction_enabled:
             logger.info("[SRB] Both direction strategies disabled")
             return
+        if self._is_trading_blackout_active():
+            return
 
         market_slug = str(self.state.slug or "").strip()
         if not market_slug:
@@ -5303,7 +5335,7 @@ class LiveTradingBot:
         # Prefer dynamic mode at selected lengths. The selected set is ranked by
         # conditional probability, then sorted ascending to assign amounts and entry order.
         matching_mode = None
-        configured_mode_direction = "global"
+        configured_mode_direction = "off"
         dynamic_mode = getattr(srb, "dynamic_mode", {}) or {}
         if isinstance(dynamic_mode, dict) and bool(dynamic_mode.get("enabled", False)):
             try:
@@ -5333,7 +5365,7 @@ class LiveTradingBot:
                     None,
                 )
                 configured_mode_direction = str(
-                    selected_fixed_mode.get("direction", "global") if selected_fixed_mode else "global"
+                    selected_fixed_mode.get("direction", "off") if selected_fixed_mode else "off"
                 ).strip().lower()
                 matching_mode = {
                     "streak_length": current_streak_length,
@@ -5350,7 +5382,7 @@ class LiveTradingBot:
                 mode_streak_length = int(mode.get("streak_length", 2))
                 if current_streak_length == mode_streak_length:
                     matching_mode = mode
-                    configured_mode_direction = str(mode.get("direction", "global")).strip().lower()
+                    configured_mode_direction = str(mode.get("direction", "off")).strip().lower()
                     break
         
         if not matching_mode:
@@ -5415,7 +5447,7 @@ class LiveTradingBot:
         # Evaluate reversal first to preserve the existing strategy's behavior. Each
         # strategy has its own per-market trigger limit and can be enabled separately.
         if configured_mode_direction not in {"global", "reverse", "same", "both", "off"}:
-            configured_mode_direction = "global"
+            configured_mode_direction = "off"
         allow_reverse = configured_mode_direction in {"global", "reverse", "both"} and reverse_enabled
         allow_same = configured_mode_direction in {"global", "same", "both"} and same_direction_enabled
         buy_directions = []
@@ -5445,7 +5477,10 @@ class LiveTradingBot:
             self._streak_reversal_bot_mode_trigger_counts[market_slug][trigger_key] = strategy_triggers + 1
             new_trigger_count = strategy_triggers + 1
             signal = f"BUY_{buy_direction}"
-            self.dashboard.manual_signal_pending = f"{signal}|amount={buy_amount_usd:.8f}"
+            self.dashboard.manual_signal_pending = (
+                f"{signal}|amount={buy_amount_usd:.8f}"
+                f"|entry_mode=streak_{mode_streak_length}_{strategy_name}"
+            )
             dynamic_probability = matching_mode.get("dynamic_probability_pct")
             probability_text = f" | conditional end probability {dynamic_probability:.1f}%" if dynamic_probability is not None else ""
             logger.info(
@@ -5464,6 +5499,8 @@ class LiveTradingBot:
         srb = getattr(self.config, "streak_reversal_bot", None)
         prebuy = getattr(srb, "prebuy_next_session", {}) if srb else {}
         if not isinstance(prebuy, dict) or not bool(prebuy.get("enabled", False)):
+            return
+        if self._is_trading_blackout_active():
             return
 
         market_slug = str(self.state.slug or "").strip()
@@ -5512,7 +5549,7 @@ class LiveTradingBot:
         if self._streak_percentage_gates and not self._streak_percentage_gates.allows(projected_length):
             return
 
-        mode_direction = str(matching_mode.get("direction", "global")).strip().lower()
+        mode_direction = str(matching_mode.get("direction", "off")).strip().lower()
         reverse_enabled = bool(getattr(srb, "enabled", False))
         same_enabled = bool(getattr(srb, "same_direction_enabled", False))
         max_triggers = max(1, int(matching_mode.get("max_triggers", 1) or 1))
@@ -5570,6 +5607,8 @@ class LiveTradingBot:
             "direction": selected_direction,
             "amount_usd": amount_usd,
             "_buy_next_now": True,
+            "_automatic_entry": True,
+            "_entry_mode": f"streak_{projected_length}_{strategy_name}",
         })
         if result.get("ok"):
             self._streak_reversal_bot_mode_trigger_counts[target_market_slug][trigger_key] = strategy_triggers + 1
@@ -5659,6 +5698,10 @@ class LiveTradingBot:
 
         # Check if this is immediate buy (NOW) or queue for next window
         buy_next_now = payload.get("_buy_next_now", False)
+        automatic_entry = bool(payload.get("_automatic_entry", False))
+        entry_mode = str(payload.get("_entry_mode", "") or "").strip()
+        if automatic_entry and self._is_trading_blackout_active():
+            return {"ok": False, "error": "Automatic trading is paused during the configured blackout window"}
 
         amount_usd = self.config.entry.bet_amount_usd
         if isinstance(payload, dict) and ("amount_usd" in payload):
@@ -5694,7 +5737,10 @@ class LiveTradingBot:
 
             # Queue immediate next-window buy as a special signal
             signal = f"BUY_{direction}_NEXT_NOW"
-            self.dashboard.manual_signal_pending = f"{signal}|amount={amount_usd:.8f}"
+            signal = f"{signal}|amount={amount_usd:.8f}"
+            if automatic_entry and entry_mode:
+                signal += f"|entry_mode={entry_mode}"
+            self.dashboard.manual_signal_pending = signal
             self.dashboard.manual_buy_live_status = f"immediate next: {signal} ${amount_usd:.2f}"
             logger.info(
                 f"Immediate next-window buy queued: {signal} amount=${amount_usd:.2f} "
@@ -5717,6 +5763,7 @@ class LiveTradingBot:
             self._manual_buy_next_payload = {
                 "direction": direction,
                 "amount_usd": amount_usd,
+                "entry_mode": entry_mode if automatic_entry else "",
                 "queued_market": str(self.state.slug or ""),
                 "queued_at": float(time.time()),
             }
@@ -5775,6 +5822,14 @@ class LiveTradingBot:
             )
         except (OSError, ValueError, json.JSONDecodeError):
             logger.exception("Cannot load streak percentage gates; refusing to start")
+            return False
+
+        try:
+            self._trading_blackout_schedule = TradingBlackoutSchedule(
+                resolve_runtime_path("data/trading_blackout_schedule.json")
+            )
+        except (OSError, ValueError, json.JSONDecodeError):
+            logger.exception("Cannot load trading blackout schedule; refusing to start")
             return False
 
         # Initialize streak_reversal_bot config object if it doesn't exist
@@ -6032,6 +6087,8 @@ class LiveTradingBot:
                 update_streak_alert=self._web_update_streak_alert,
                 get_streak_reversal_bot=self._web_get_streak_reversal_bot,
                 update_streak_reversal_bot=self._web_update_streak_reversal_bot,
+                get_trading_blackout=self._web_get_trading_blackout,
+                update_trading_blackout=self._web_update_trading_blackout,
                 trigger_manual_buy=self._web_trigger_manual_buy,
                 trigger_manual_buy_next=self._web_trigger_manual_buy_next,
                 trigger_manual_sell=self._web_trigger_manual_sell,
@@ -6311,8 +6368,14 @@ class LiveTradingBot:
         side: str,
         bet_amount_override_usd: Optional[float] = None,
         manual_override: bool = False,
+        entry_mode_override: Optional[str] = None,
+        automatic_entry: bool = False,
     ):
         """Execute entry order (live CLOB or simulation)."""
+        if automatic_entry and self._is_trading_blackout_active():
+            logger.info("Automatic entry blocked by the configured trading blackout")
+            return
+
         time_left = max(0, self.state.end_time - time.time())
         active_modes = self.dashboard._get_active_entry_modes(time_left)
         late_modes_cfg = getattr(self.config.strategy, "late_entry_modes", None)
@@ -6734,7 +6797,9 @@ class LiveTradingBot:
         btc_price_at_entry = self.state.btc_current_price
         # Use rolling window anchor for all trading logic.
         btc_anchor_at_entry = self.state.btc_anchor_price
-        if manual_override:
+        if entry_mode_override:
+            entry_mode = str(entry_mode_override).strip()
+        elif manual_override:
             entry_mode = "manual"
         elif triggered_mode_names and len(triggered_mode_names) > 1:
             entry_mode = "parallel_modes"
@@ -7248,6 +7313,8 @@ class LiveTradingBot:
                         web_state["streak_percentage_gates"] = (
                             self._streak_percentage_gates.status() if self._streak_percentage_gates else {}
                         )
+                        if self._trading_blackout_schedule:
+                            web_state["trading_blackout"] = self._trading_blackout_schedule.status()
                         web_state["manual_buy_next"] = self._get_manual_buy_next_state()
                         web_state["next_window_order_result"] = self.dashboard.next_window_order_result
                         self._web_snapshot_holder.set(web_state)
@@ -7545,18 +7612,30 @@ class LiveTradingBot:
     async def _safe_execute_entry(self, signal: str):
         """Execute entry in separate task with error handling."""
         try:
-            side = signal
+            signal_parts = signal.split("|")
+            side = signal_parts[0].strip()
+            signal_options: Dict[str, str] = {}
+            for item in signal_parts[1:]:
+                key, separator, value = item.partition("=")
+                if separator:
+                    signal_options[key.strip()] = value.strip()
             bet_override: Optional[float] = None
-            is_manual = "|amount=" in signal
-            is_next_now = "_NEXT_NOW" in signal
+            is_manual = "amount" in signal_options
+            entry_mode_override = signal_options.get("entry_mode") or None
+            automatic_entry = bool(entry_mode_override) or not is_manual
+            is_next_now = "_NEXT_NOW" in side
             before_trade_count = self.stats.trade_count
             before_contracts = self.stats.position.contracts if self.stats.position else 0
+
+            if automatic_entry and self._is_trading_blackout_active():
+                if is_manual:
+                    self.dashboard.manual_buy_live_status = "blocked: automatic trading blackout"
+                logger.info("Automatic entry blocked by the configured trading blackout")
+                return
             
-            if "|amount=" in signal:
-                raw_side, raw_amt = signal.split("|amount=", 1)
-                side = raw_side.strip()
+            if is_manual:
                 try:
-                    parsed_amt = float(raw_amt.strip())
+                    parsed_amt = float(signal_options["amount"])
                     if parsed_amt > 0:
                         bet_override = parsed_amt
                 except (TypeError, ValueError):
@@ -7564,12 +7643,19 @@ class LiveTradingBot:
 
             if is_next_now:
                 # Handle immediate next-window buy
-                await self._safe_execute_entry_next_now(side, bet_override)
+                await self._safe_execute_entry_next_now(
+                    side,
+                    bet_override,
+                    entry_mode_override=entry_mode_override,
+                    automatic_entry=automatic_entry,
+                )
             else:
                 await self.execute_entry(
                     side,
                     bet_amount_override_usd=bet_override,
                     manual_override=is_manual,
+                    entry_mode_override=entry_mode_override,
+                    automatic_entry=automatic_entry,
                 )
             if is_manual and not is_next_now:
                 # Only check position for current market buys (next-window doesn't affect current position)
@@ -7584,9 +7670,20 @@ class LiveTradingBot:
             logger.error(f"Entry execution error: {e}")
             signal_logger.error(f"ENTRY ERROR: {e}")
 
-    async def _safe_execute_entry_next_now(self, signal: str, bet_override: Optional[float]):
+    async def _safe_execute_entry_next_now(
+        self,
+        signal: str,
+        bet_override: Optional[float],
+        entry_mode_override: Optional[str] = None,
+        automatic_entry: bool = False,
+    ):
         """Execute immediate next-window buy."""
         try:
+            if automatic_entry and self._is_trading_blackout_active():
+                self.dashboard.manual_buy_live_status = "blocked: automatic trading blackout"
+                logger.info("Automatic next-window entry blocked by the configured trading blackout")
+                return
+
             # Extract direction from signal
             if "UP" in signal:
                 direction = "UP"
@@ -7654,6 +7751,7 @@ class LiveTradingBot:
                     "target_slug": str(self.state.next_slug or ""),
                     "btc_price_at_entry": float(self.state.btc_current_price or 0.0),
                     "btc_anchor_at_entry": float(self.state.btc_anchor_price or 0.0),
+                    "entry_mode": str(entry_mode_override or "manual_next_now"),
                     "timestamp": time.time(),
                 }
                 self.dashboard.next_window_order_result = {
