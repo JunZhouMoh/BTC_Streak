@@ -69,7 +69,6 @@ _HTML = """<!DOCTYPE html>
     <div class="card"><h2>Strategy</h2><div id="strategy"></div></div>
     <div class="card btc"><h2>BTC / USD TWAP (Chainlink)</h2><div id="btc" class="mono"></div></div>
     <div class="card"><h2>Trading</h2><div id="trading" class="mono"></div></div>
-    <div class="card"><h2>Streak Mode Performance</h2><div id="modePerf" class="mono">Loading...</div></div>
     <div class="card controls"><h2>Telegram Streak Alert</h2><div id="streakAlertPanel" class="mono">Loading...</div></div>
     <div class="card controls"><h2>Streak-Based Buy Bot</h2><div id="streakReversalBotPanel" class="mono">Loading...</div></div>
     <div class="card controls"><h2>Automatic Trading Blackout</h2><div id="tradingBlackoutPanel" class="mono">Loading...</div></div>
@@ -97,7 +96,7 @@ _HTML = """<!DOCTYPE html>
     var isMobile=/Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent||'');
     var POLL_MS_ACTIVE=1000;
     var POLL_MS_HIDDEN=5000;
-    var lastHtml={meta:'',session:'',strategy:'',btc:'',trading:'',modePerf:'',streakEnds:''};
+    var lastHtml={meta:'',session:'',strategy:'',btc:'',trading:'',streakEnds:''};
 
     function setHtmlIfChanged(id,htmlKey,html){
       var el=document.getElementById(id);
@@ -187,26 +186,32 @@ _HTML = """<!DOCTYPE html>
     }
 
     function renderStreakModePerformance(performance){
-      var lines=[];
-      var keys=[];
-      for(var length=1;length<=10;length++){
-        keys.push('streak_'+length+'_reverse');
-        keys.push('streak_'+length+'_same');
+      if(performance) window.latestModePerfData=performance;
+      var reverseEl=document.getElementById('srb_enabled');
+      var sameEl=document.getElementById('srb_same_direction_enabled');
+      for(var i=0;i<10;i++){
+        var box=document.getElementById('srb_mode_'+i+'_performance');
+        var directionEl=document.getElementById('srb_mode_'+i+'_direction');
+        if(!box||!directionEl) continue;
+        var direction=directionEl.value;
+        var directions=[];
+        if(reverseEl&&reverseEl.checked&&['global','reverse','both'].indexOf(direction)>=0) directions.push('reverse');
+        if(sameEl&&sameEl.checked&&['global','same','both'].indexOf(direction)>=0) directions.push('same');
+        var lines=[];
+        for(var j=0;j<directions.length;j++){
+          var strategy=directions[j];
+          var row=window.latestModePerfData['streak_'+(i+1)+'_'+strategy]||{};
+          var pnl=typeof row.total_pnl_usd==='number'?('$'+numFmtSigned(row.total_pnl_usd,2)):'$0.00';
+          var count=row.trade_count!=null?row.trade_count:0;
+          var wins=row.wins!=null?row.wins:0;
+          var losses=row.losses!=null?row.losses:0;
+          var rate=(count&&typeof row.win_rate_pct==='number')?numFmt(row.win_rate_pct,1)+'%':'\u2014';
+          var label=strategy==='reverse'?'Reverse':'Same direction';
+          lines.push(esc(label)+' | '+esc(count)+' closed | W '+esc(wins)+' / L '+esc(losses)+' | PnL '+esc(pnl)+' | WR '+esc(rate));
+        }
+        var html=lines.length?lines.join('<br/>'):'Performance: no active direction';
+        if(box.innerHTML!==html) box.innerHTML=html;
       }
-      for(var key in performance){
-        if(Object.prototype.hasOwnProperty.call(performance,key)&&keys.indexOf(key)<0) keys.push(key);
-      }
-      for(var i=0;i<keys.length;i++){
-        var modeKey=keys[i];
-        var row=performance[modeKey]||{};
-        var pnl=typeof row.total_pnl_usd==='number'?('$'+numFmtSigned(row.total_pnl_usd,2)):'$0.00';
-        var count=row.trade_count!=null?row.trade_count:0;
-        var wins=row.wins!=null?row.wins:0;
-        var losses=row.losses!=null?row.losses:0;
-        var rate=(count&&typeof row.win_rate_pct==='number')?numFmt(row.win_rate_pct,1)+'%':'\u2014';
-        lines.push(esc(modeKey.replace(/^streak_/,'Streak ').replace(/_/g,' '))+' | '+esc(count)+' closed | W '+esc(wins)+' / L '+esc(losses)+' | PnL '+esc(pnl)+' | WR '+esc(rate));
-      }
-      setHtmlIfChanged('modePerf','modePerf',lines.join('<br/>'));
     }
 
     function scheduleTick(ms){
@@ -269,8 +274,8 @@ _HTML = """<!DOCTYPE html>
         openGroups[group.getAttribute('data-streak-group')]=group.open;
       });
       var h=[];
-      h.push('<div class="row"><label>Global Reverse Enabled</label><input type="checkbox" id="srb_enabled" '+(sb.enabled?'checked':'')+'/></div>');
-      h.push('<div class="row"><label>Global Continue Enabled</label><input type="checkbox" id="srb_same_direction_enabled" '+(sb.same_direction_enabled?'checked':'')+'/></div>');
+      h.push('<div class="row"><label>Global Reverse Enabled</label><input type="checkbox" id="srb_enabled" onchange="renderStreakModePerformance()" '+(sb.enabled?'checked':'')+'/></div>');
+      h.push('<div class="row"><label>Global Continue Enabled</label><input type="checkbox" id="srb_same_direction_enabled" onchange="renderStreakModePerformance()" '+(sb.same_direction_enabled?'checked':'')+'/></div>');
       var prebuy=sb.prebuy_next_session||{};
       h.push('<details data-streak-group="prebuy"'+(openGroups.prebuy?' open':'')+' style="border:1px solid #30363d;border-radius:6px;padding:0.5rem;margin:0.45rem 0;background:#0d1117"><summary class="mode-title">Pre-buy Next Session</summary>');
       h.push('<div class="row"><label>Enabled</label><input type="checkbox" id="srb_prebuy_enabled" '+(prebuy.enabled?'checked':'')+'/></div>');
@@ -297,7 +302,8 @@ _HTML = """<!DOCTYPE html>
         
         h.push('<details data-streak-group="mode-'+mi+'"'+(openGroups['mode-'+mi]?' open':'')+' style="border:1px solid #30363d;border-radius:6px;padding:0.5rem;margin-top:0.35rem;background:#0d1117">');
         h.push('<summary class="mode-title">Streak '+sl+'</summary>');
-        h.push('<div class="row"><label style="min-width:120px">Direction</label><select id="srb_mode_'+mi+'_direction" style="background:#161b22;border:1px solid #30363d;color:#e6edf3;border-radius:6px;padding:0.25rem 0.35rem"><option value="global"'+(direction==='global'?' selected':'')+'>Global</option><option value="reverse"'+(direction==='reverse'?' selected':'')+'>Reverse</option><option value="same"'+(direction==='same'?' selected':'')+'>Same direction</option><option value="both"'+(direction==='both'?' selected':'')+'>Both</option><option value="off"'+(direction==='off'?' selected':'')+'>Off</option></select></div>');
+        h.push('<div class="row"><label style="min-width:120px">Direction</label><select id="srb_mode_'+mi+'_direction" onchange="renderStreakModePerformance()" style="background:#161b22;border:1px solid #30363d;color:#e6edf3;border-radius:6px;padding:0.25rem 0.35rem"><option value="global"'+(direction==='global'?' selected':'')+'>Global</option><option value="reverse"'+(direction==='reverse'?' selected':'')+'>Reverse</option><option value="same"'+(direction==='same'?' selected':'')+'>Same direction</option><option value="both"'+(direction==='both'?' selected':'')+'>Both</option><option value="off"'+(direction==='off'?' selected':'')+'>Off</option></select></div>');
+        h.push('<div id="srb_mode_'+mi+'_performance" class="status" style="margin:0.35rem 0" aria-live="polite"></div>');
         h.push('<div class="row"><label style="min-width:120px">Buy Amount ($)</label><input type="number" id="srb_mode_'+mi+'_buy_amount_usd" step="0.1" min="0.1" value="'+esc(ba)+'" style="width:60px;background:#161b22;border:1px solid #30363d;color:#e6edf3;border-radius:6px;padding:0.25rem 0.35rem;"/></div>');
         h.push('<div class="row"><label style="min-width:120px">Max Triggers</label><input type="number" id="srb_mode_'+mi+'_max_triggers" step="1" min="1" value="'+esc(mt)+'" style="width:60px;background:#161b22;border:1px solid #30363d;color:#e6edf3;border-radius:6px;padding:0.25rem 0.35rem;" title="Max times this mode can trigger per market window"/></div>');
         h.push('<div class="row"><label>Use End % Gate</label><input type="checkbox" id="srb_gate_'+mi+'_enabled" '+(gate.enabled?'checked':'')+'/></div>');
@@ -319,6 +325,7 @@ _HTML = """<!DOCTYPE html>
       h.push('<div style="margin-top:0.75rem" class="row"><button class="btn" onclick="saveStreakReversalBotConfig()">Apply</button><button class="btn secondary" onclick="loadStreakReversalBotConfig()">Reload</button></div>');
       h.push('<div id="streakReversalBotStatus" class="status"></div>');
       box.innerHTML=h.join('');
+      renderStreakModePerformance();
     }
 
     function loadStreakReversalBotConfig(onDone){
