@@ -69,10 +69,10 @@ _HTML = """<!DOCTYPE html>
     <div class="card"><h2>Strategy</h2><div id="strategy"></div></div>
     <div class="card btc"><h2>BTC / USD TWAP (Chainlink)</h2><div id="btc" class="mono"></div></div>
     <div class="card"><h2>Trading</h2><div id="trading" class="mono"></div></div>
-    <!-- TEMPORARILY REMOVED: Mode Performance -->
-    <!-- <div class="card"><h2>Mode Performance</h2><div id="modePerf" class="mono"></div></div> -->
+    <div class="card"><h2>Streak Mode Performance</h2><div id="modePerf" class="mono">Loading...</div></div>
     <div class="card controls"><h2>Telegram Streak Alert</h2><div id="streakAlertPanel" class="mono">Loading...</div></div>
     <div class="card controls"><h2>Streak-Based Buy Bot</h2><div id="streakReversalBotPanel" class="mono">Loading...</div></div>
+    <div class="card controls"><h2>Automatic Trading Blackout</h2><div id="tradingBlackoutPanel" class="mono">Loading...</div></div>
     <div class="card"><h2>Streak End Counts</h2><div id="streakEnds" class="mono">Loading...</div></div>
     <div class="card controls"><h2>Hourly Dynamic Streak Lengths (1–6 Hours)</h2><div id="hourlyDynamicStreaks" class="mono">Loading...</div></div>
   </div>
@@ -88,6 +88,7 @@ _HTML = """<!DOCTYPE html>
 
   var streakAlertCfg=null;
   var streakReversalBotCfg=null;
+  var tradingBlackoutCfg=null;
   var hourlyLookbackDraft=null;
     window.latestModePerfData={};
     var pollTimer=null;
@@ -104,6 +105,108 @@ _HTML = """<!DOCTYPE html>
       if(lastHtml[htmlKey]===html) return;
       lastHtml[htmlKey]=html;
       el.innerHTML=html;
+    }
+
+    function collectTradingBlackoutWindows(){
+      var box=document.getElementById('blackoutWindows');
+      if(!box) return [];
+      var rows=box.querySelectorAll('.blackout-window-row');
+      var windows=[];
+      for(var i=0;i<rows.length;i++){
+        var start=rows[i].querySelector('.blackout-start');
+        var end=rows[i].querySelector('.blackout-end');
+        windows.push({start:start?start.value:'',end:end?end.value:''});
+      }
+      return windows;
+    }
+
+    function renderTradingBlackoutPanel(){
+      var box=document.getElementById('tradingBlackoutPanel'); if(!box) return;
+      var cfg=tradingBlackoutCfg||{};
+      var windows=Array.isArray(cfg.windows)?cfg.windows:[];
+      var h=[];
+      h.push('<div class="row"><label>Enabled</label><input type="checkbox" id="blackout_enabled" '+(cfg.enabled?'checked':'')+'/></div>');
+      h.push('<div style="font-size:0.72rem;color:#8b949e;margin:0.25rem 0 0.45rem">Repeats daily in bot/server local time ('+esc(cfg.timezone||'local')+'). Start is inclusive; end is exclusive. Overnight windows are supported. Automatic buys only; manual buys remain available.</div>');
+      h.push('<div id="blackoutWindows">');
+      for(var i=0;i<windows.length;i++){
+        var w=windows[i]||{};
+        h.push('<div class="blackout-window-row" style="display:flex;gap:0.35rem;align-items:center;margin:0.3rem 0"><input type="time" class="blackout-start" value="'+esc(w.start||'')+'" aria-label="Blackout start time"/><span>to</span><input type="time" class="blackout-end" value="'+esc(w.end||'')+'" aria-label="Blackout end time"/><button class="btn secondary" onclick="removeTradingBlackoutWindow('+i+')">Remove</button></div>');
+      }
+      h.push('</div>');
+      h.push('<div id="blackoutCurrentStatus" class="status"></div>');
+      h.push('<div style="margin-top:0.5rem" class="row"><button class="btn secondary" onclick="addTradingBlackoutWindow()">Add window</button><button class="btn" onclick="saveTradingBlackoutConfig()">Apply</button><button class="btn secondary" onclick="loadTradingBlackoutConfig()">Reload</button></div>');
+      h.push('<div id="tradingBlackoutStatus" class="status"></div>');
+      box.innerHTML=h.join('');
+    }
+
+    function addTradingBlackoutWindow(){
+      tradingBlackoutCfg=tradingBlackoutCfg||{enabled:false,windows:[]};
+      tradingBlackoutCfg.windows=collectTradingBlackoutWindows();
+      tradingBlackoutCfg.windows.push({start:'',end:''});
+      renderTradingBlackoutPanel();
+    }
+
+    function removeTradingBlackoutWindow(index){
+      tradingBlackoutCfg=tradingBlackoutCfg||{enabled:false,windows:[]};
+      tradingBlackoutCfg.windows=collectTradingBlackoutWindows();
+      tradingBlackoutCfg.windows.splice(index,1);
+      renderTradingBlackoutPanel();
+    }
+
+    function loadTradingBlackoutConfig(){
+      requestJson('GET','/api/trading-blackout',null,function(cfg){
+        tradingBlackoutCfg=cfg||{enabled:false,windows:[]};
+        renderTradingBlackoutPanel();
+      },function(error){
+        var status=document.getElementById('tradingBlackoutPanel');
+        if(status) status.textContent='Could not load blackout settings: '+error;
+      });
+    }
+
+    function saveTradingBlackoutConfig(){
+      var status=document.getElementById('tradingBlackoutStatus');
+      var windows=collectTradingBlackoutWindows();
+      for(var i=0;i<windows.length;i++){
+        if(!/^\d{2}:\d{2}$/.test(windows[i].start)||!/^\d{2}:\d{2}$/.test(windows[i].end)||windows[i].start===windows[i].end){
+          if(status) status.textContent='Each window needs different, valid start and end times.';
+          return;
+        }
+      }
+      if(status) status.textContent='Applying...';
+      requestJson('POST','/api/trading-blackout',{
+        enabled:!!(document.getElementById('blackout_enabled')&&document.getElementById('blackout_enabled').checked),
+        windows:windows
+      },function(cfg){
+        tradingBlackoutCfg=cfg||{enabled:false,windows:[]};
+        renderTradingBlackoutPanel();
+        var updated=document.getElementById('tradingBlackoutStatus');
+        if(updated) updated.textContent='Applied';
+      },function(error){
+        if(status) status.textContent='Not applied: '+error;
+      });
+    }
+
+    function renderStreakModePerformance(performance){
+      var lines=[];
+      var keys=[];
+      for(var length=1;length<=10;length++){
+        keys.push('streak_'+length+'_reverse');
+        keys.push('streak_'+length+'_same');
+      }
+      for(var key in performance){
+        if(Object.prototype.hasOwnProperty.call(performance,key)&&keys.indexOf(key)<0) keys.push(key);
+      }
+      for(var i=0;i<keys.length;i++){
+        var modeKey=keys[i];
+        var row=performance[modeKey]||{};
+        var pnl=typeof row.total_pnl_usd==='number'?('$'+numFmtSigned(row.total_pnl_usd,2)):'$0.00';
+        var count=row.trade_count!=null?row.trade_count:0;
+        var wins=row.wins!=null?row.wins:0;
+        var losses=row.losses!=null?row.losses:0;
+        var rate=(count&&typeof row.win_rate_pct==='number')?numFmt(row.win_rate_pct,1)+'%':'\u2014';
+        lines.push(esc(modeKey.replace(/^streak_/,'Streak ').replace(/_/g,' '))+' | '+esc(count)+' closed | W '+esc(wins)+' / L '+esc(losses)+' | PnL '+esc(pnl)+' | WR '+esc(rate));
+      }
+      setHtmlIfChanged('modePerf','modePerf',lines.join('<br/>'));
     }
 
     function scheduleTick(ms){
@@ -174,7 +277,7 @@ _HTML = """<!DOCTYPE html>
       h.push('<div class="row"><label>Time Left (sec)</label><input type="number" id="srb_prebuy_time_left" min="1" max="300" step="1" value="'+esc(prebuy.time_left_sec!=null?prebuy.time_left_sec:20)+'"/></div>');
       h.push('<div class="row"><label>Confirm Price</label><input type="number" id="srb_prebuy_confirmation_price" min="0.5" max="1" step="0.001" value="'+esc(prebuy.confirmation_price!=null?prebuy.confirmation_price:0.99)+'"/></div>');
       h.push('<div style="font-size:0.72rem;color:#8b949e">If the current market direction reaches this price before the time limit, the bot projects the ending streak (+1 when direction continues) and sends an immediate next-window buy using that streak mode. Choose one direction (Reverse or Same) for the projected streak.</div></details>');
-      h.push('<div style="color:#8b949e;font-size:0.75rem;margin:0.35rem 0">Set each streak length from 1–10. Per-mode direction selects which enabled global strategy can trade.</div>');
+      h.push('<div style="color:#8b949e;font-size:0.75rem;margin:0.35rem 0">Set each streak length from 1–10. Direction defaults to Off; select a direction to allow that mode to trade.</div>');
       h.push('<div class="row"><label>Current Streak</label><span id="srb_current_streak">—</span></div>');
       h.push('<div style="margin-top:0.5rem"><strong style="color:#58a6ff;font-size:0.85rem">Modes (Streak Length → Buy Amount → Max Triggers):</strong></div>');
       
@@ -188,7 +291,7 @@ _HTML = """<!DOCTYPE html>
         mode=mode||{};
         var ba=mode.buy_amount_usd!=null?mode.buy_amount_usd:(5+mi*5);
         var mt=mode.max_triggers!=null?mode.max_triggers:1;
-        var direction=mode.direction||'global';
+        var direction=mode.direction||'off';
         var pairs=mode.time_left_price_pairs||[];
         var gate=(sb.percentage_gates||{})[String(sl)]||{};
         
@@ -265,7 +368,7 @@ _HTML = """<!DOCTYPE html>
                 }
               }
             }
-            modes.push({streak_length:sl,buy_amount_usd:ba,max_triggers:mt,direction:dirEl?dirEl.value:'global',time_left_price_pairs:pairs});
+            modes.push({streak_length:sl,buy_amount_usd:ba,max_triggers:mt,direction:dirEl?dirEl.value:'off',time_left_price_pairs:pairs});
           }
         }
       }
@@ -646,6 +749,16 @@ _HTML = """<!DOCTYPE html>
           setHtmlIfChanged('streakEnds','streakEnds',streakEndsHtml);
 
           var tr=d.trading||{};
+          renderStreakModePerformance(tr.streak_mode_performance||{});
+          var blackoutState=d.trading_blackout||{};
+          var blackoutStatusEl=document.getElementById('blackoutCurrentStatus');
+          if(blackoutStatusEl){
+            blackoutStatusEl.textContent=!blackoutState.enabled
+              ? 'Blackout schedule disabled; automatic trading allowed.'
+              : (blackoutState.blocked
+                ? 'Automatic trading paused now ('+blackoutState.local_time+' '+(blackoutState.timezone||'local')+')'
+                : 'Automatic trading allowed now ('+(blackoutState.local_time||'--:--')+' '+(blackoutState.timezone||'local')+')');
+          }
           var tHtml='Markets '+esc(tr.markets_seen)+' \u00b7 Trades '+esc(tr.trade_count)+' \u00b7 PnL $'+(tr.total_pnl!=null?numFmt(tr.total_pnl,2):'\u2014')+'<br/>';
           var liveLower=String(liveStatusVal||'').toLowerCase();
           var sellPhase=(liveLower.indexOf('sell')>=0);
@@ -656,11 +769,6 @@ _HTML = """<!DOCTYPE html>
           var nextBuyInfo=d.manual_buy_next||{}; if(nextBuyInfo.pending){ var nextDir=String(nextBuyInfo.direction||'?'); var nextAmt=(nextBuyInfo.amount_usd!=null)?numFmt(nextBuyInfo.amount_usd,2):'\u2014'; tHtml+='<br/>Next window order: BUY '+esc(nextDir)+' $'+esc(nextAmt)+'<br/>'; }
           var nextWinResult=d.next_window_order_result||null; if(nextWinResult){ var nwrStatus=String(nextWinResult.status||'?'); var nwrDir=String(nextWinResult.direction||'?'); var nwrAmt=(nextWinResult.amount_usd!=null)?numFmt(nextWinResult.amount_usd,2):'\u2014'; var nwrLine=''; if(nwrStatus==='success'){ var nwrContracts=(nextWinResult.contracts!=null)?numFmt(nextWinResult.contracts,2):'\u2014'; var nwrPrice=(nextWinResult.price!=null)?numFmt(nextWinResult.price,4):'\u2014'; nwrLine='\u2705 Sent: BUY '+esc(nwrDir)+' $'+esc(nwrAmt)+' | '+esc(nwrContracts)+' contracts @ '+esc(nwrPrice); }else{ var nwrErr=String(nextWinResult.error||'Unknown'); nwrLine='\u274c Failed: BUY '+esc(nwrDir)+' $'+esc(nwrAmt)+' - '+esc(nwrErr); } tHtml+='<br/>Next Window Order Result: '+nwrLine+'<br/>'; }
           if(tr.recent_trades&&tr.recent_trades.length){ var lines=[]; for(var ri=0;ri<tr.recent_trades.length;ri++){ lines.push(esc(tr.recent_trades[ri].line)); } tHtml+='<br/>Recent:<br/>'+lines.join('<br/>'); }
-          /* TEMPORARILY DISABLED: Mode Performance rendering
-          var tr=d.trading||{}, modePerfEl=document.getElementById('modePerf');
-          if(modePerfEl){ var modePerfLines=[], modePerfData=tr.win_rate_by_mode||{}; window.latestModePerfData=modePerfData; var panelHandledModes={}; var panelModeOrder=['normal','manual','mode_60s','mode_40s','mode_30s','mode_20s','unknown']; function pushPanelModeLine(modeKey){ if(!Object.prototype.hasOwnProperty.call(modePerfData,modeKey)) return; panelHandledModes[modeKey]=true; var ms=modePerfData[modeKey]||{}; var wrVal=(ms.win_rate_pct!=null&&typeof ms.win_rate_pct==='number'&&!isNaN(ms.win_rate_pct))?(numFmt(ms.win_rate_pct,1)+'%'):'\u2014'; var pnlVal=(ms.total_pnl_usd!=null&&typeof ms.total_pnl_usd==='number'&&!isNaN(ms.total_pnl_usd))?('$'+numFmtSigned(ms.total_pnl_usd,2)):'$\u2014'; var countVal=(ms.trade_count!=null)?String(ms.trade_count):'0'; modePerfLines.push(esc(modeKey)+' | PnL '+esc(pnlVal)+' | Triggers '+esc(countVal)+' | WR '+esc(wrVal)); } for(var pmo=0;pmo<panelModeOrder.length;pmo++){ pushPanelModeLine(panelModeOrder[pmo]); } for(var pmk in modePerfData){ if(!Object.prototype.hasOwnProperty.call(modePerfData,pmk)) continue; if(panelHandledModes[pmk]) continue; pushPanelModeLine(pmk); } var modePerfHtml=modePerfLines.length?modePerfLines.join('<br/>'):'No mode stats yet'; setHtmlIfChanged('modePerf','modePerf',modePerfHtml); }
-          */
-          window.latestModePerfData={};
           setHtmlIfChanged('trading','trading',tHtml);
           var targetMs=document.hidden?POLL_MS_HIDDEN:POLL_MS_ACTIVE;
           var elapsedMs=Math.max(0, Date.now()-startedAt);
@@ -677,6 +785,7 @@ _HTML = """<!DOCTYPE html>
 
     loadStreakAlertConfig();
     loadStreakReversalBotConfig();
+    loadTradingBlackoutConfig();
     tick();
   </script>
 </body>
@@ -729,6 +838,8 @@ def build_app(
   update_streak_alert: Optional[Callable[[Dict[str, Any]], Dict[str, Any]]] = None,
   get_streak_reversal_bot: Optional[Callable[[], Dict[str, Any]]] = None,
   update_streak_reversal_bot: Optional[Callable[[Dict[str, Any]], Dict[str, Any]]] = None,
+  get_trading_blackout: Optional[Callable[[], Dict[str, Any]]] = None,
+  update_trading_blackout: Optional[Callable[[Dict[str, Any]], Dict[str, Any]]] = None,
   trigger_manual_buy: Optional[Callable[[Dict[str, Any]], Dict[str, Any]]] = None,
   trigger_manual_buy_next: Optional[Callable[[Dict[str, Any]], Dict[str, Any]]] = None,
   trigger_manual_sell: Optional[Callable[[Dict[str, Any]], Dict[str, Any]]] = None,
@@ -789,6 +900,24 @@ def build_app(
         logger.exception("Could not save streak percentage gates")
         return JSONResponse({"error": "Could not save percentage gates"}, status_code=500)
 
+    @app.get("/api/trading-blackout")
+    async def api_get_trading_blackout():
+      if not get_trading_blackout:
+        return JSONResponse({"enabled": False, "windows": [], "timezone": ""})
+      return JSONResponse(_sanitize_for_json(get_trading_blackout()))
+
+    @app.post("/api/trading-blackout")
+    async def api_update_trading_blackout(payload: Dict[str, Any] = Body(default={})):
+      if not update_trading_blackout:
+        return JSONResponse({"error": "Trading blackout schedule is not enabled"}, status_code=503)
+      try:
+        return JSONResponse(_sanitize_for_json(update_trading_blackout(payload or {})))
+      except ValueError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+      except OSError:
+        logger.exception("Could not save trading blackout schedule")
+        return JSONResponse({"error": "Could not save trading blackout schedule"}, status_code=500)
+
     @app.post("/api/manual-buy")
     async def api_manual_buy(payload: Dict[str, Any] = Body(default={})):
       if not trigger_manual_buy:
@@ -838,6 +967,8 @@ def start_web_dashboard(
   update_streak_alert: Optional[Callable[[Dict[str, Any]], Dict[str, Any]]] = None,
   get_streak_reversal_bot: Optional[Callable[[], Dict[str, Any]]] = None,
   update_streak_reversal_bot: Optional[Callable[[Dict[str, Any]], Dict[str, Any]]] = None,
+  get_trading_blackout: Optional[Callable[[], Dict[str, Any]]] = None,
+  update_trading_blackout: Optional[Callable[[Dict[str, Any]], Dict[str, Any]]] = None,
   trigger_manual_buy: Optional[Callable[[Dict[str, Any]], Dict[str, Any]]] = None,
   trigger_manual_buy_next: Optional[Callable[[Dict[str, Any]], Dict[str, Any]]] = None,
   trigger_manual_sell: Optional[Callable[[Dict[str, Any]], Dict[str, Any]]] = None,
@@ -854,6 +985,8 @@ def start_web_dashboard(
       update_streak_alert=update_streak_alert,
       get_streak_reversal_bot=get_streak_reversal_bot,
       update_streak_reversal_bot=update_streak_reversal_bot,
+      get_trading_blackout=get_trading_blackout,
+      update_trading_blackout=update_trading_blackout,
       trigger_manual_buy=trigger_manual_buy,
       trigger_manual_buy_next=trigger_manual_buy_next,
       trigger_manual_sell=trigger_manual_sell,
