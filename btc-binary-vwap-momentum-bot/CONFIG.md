@@ -40,23 +40,25 @@ If `separate_trading_log` is **true**, simulated P&L and trades are written only
 
 The main `trading_log_path` JSON also includes a **`summary`** block (totals and win rate) on each save, for both live and sim logs.
 
-**Credentials:** With `simulation.enabled` true, `PRIVATE_KEY` is not required. The default Chainlink price feed still requires CLOB API credentials and a Chainlink key, as described below. You can still set Telegram tokens for notifications.
+**Credentials:** With `simulation.enabled` true, `PRIVATE_KEY` is not required. If the Chainlink price feed is selected, it still requires CLOB API credentials and a Chainlink key, as described below. You can still set Telegram tokens for notifications.
 
 ## btc_price_feed -- BTC reference price
 
-The default provider is `chainlink`, using Polymarket PolyBolt's `price.crypto`
-Chainlink BTC/USD spot feed. Set `POLY_API_KEY`, `POLY_API_SECRET`,
+The supplied `config.json` selects Binance BTC/USDT. If `btc_price_feed` is
+omitted, the provider defaults to `chainlink`, using Polymarket PolyBolt's
+`price.crypto` Chainlink BTC/USD spot feed. Set `POLY_API_KEY`, `POLY_API_SECRET`,
 `POLY_API_PASSPHRASE`, and `CHAINLINK_API_KEY` in `.env`, including for
 simulation. The Chainlink key is the **Username** of your
 [Chainlink Data Streams credentials](https://app.chain.link/); see the
 [PolyBolt documentation](https://docs.polymarket.com/api-reference/live-data/overview).
 Never commit these credentials.
 
-Alternatively, set `"btc_price_feed": {"provider": "binance"}` in
+To select Binance, set `"btc_price_feed": {"provider": "binance"}` in
 `config.json` to use the direct Binance BTC/USDT trade stream. Binance
 availability depends on your network and region. `BTC_PRICE_WSS_URL` or
 `btc_price_feed.ws_url` overrides the selected provider's WebSocket URL and
-must use the corresponding protocol.
+must use the corresponding protocol. Binance BTC/USDT is not the market's
+Chainlink BTC/USD TWAP settlement source and can differ from it.
 
 ---
 
