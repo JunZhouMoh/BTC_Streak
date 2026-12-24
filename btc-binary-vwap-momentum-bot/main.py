@@ -6722,18 +6722,19 @@ class LiveTradingBot:
                           f"dev_range={self.config.strategy.min_deviation_pct}%-{self.config.strategy.max_deviation_pct}%, "
                           f"no_entry_cutoff={self.config.strategy.no_entry_before_end_sec}s")
         
-        # Chainlink BTC/USD
+        # BTC reference price
         s = self.state
+        btc_feed_label = "Binance" if s.btc_feed_source == "binance" else "Chainlink"
         if s.btc_current_price > 0 and s.btc_anchor_price > 0:
             btc_dev_abs = s.btc_current_price - s.btc_anchor_price
             btc_dev_pct = (btc_dev_abs / s.btc_anchor_price) * 100
-            signal_logger.info(f"  BTC Chainlink: ${s.btc_current_price:,.2f} (anchor: ${s.btc_anchor_price:,.2f})")
+            signal_logger.info(f"  BTC {btc_feed_label}: ${s.btc_current_price:,.2f} (anchor: ${s.btc_anchor_price:,.2f})")
             signal_logger.info(f"  BTC Deviation: ${btc_dev_abs:+,.2f} ({btc_dev_pct:+.4f}%)")
         buffer_label = self.dashboard._format_recent_btc_buffer()
         if buffer_label:
             signal_logger.info(f"  {buffer_label}")
         else:
-            signal_logger.info(f"  BTC Chainlink: N/A")
+            signal_logger.info(f"  BTC {btc_feed_label}: N/A")
         
         signal_logger.info("=" * 60)
         
