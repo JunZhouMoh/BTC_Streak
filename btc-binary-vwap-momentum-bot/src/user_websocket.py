@@ -368,23 +368,22 @@ _HTML = """<!DOCTYPE html>
             };
             var marketAnchorSource = sourceMap[b.btc_market_anchor_source] || (b.btc_market_anchor_source || "pending");
             var selectedFeed = b.btc_feed_source || "chainlink";
-            var chainlinkLabel = selectedFeed === "chainlink" ? "Selected feed (Polymarket PolyBolt)" : "Polymarket PolyBolt";
-            var binanceLabel = selectedFeed === "binance" ? "Selected feed (Binance)" : "Binance";
-            var chainlinkPrice = (b.btc_current_price > 0) ? ("$" + esc(numFmt(b.btc_current_price, 2))) : "\u2014";
+            var selectedLabel = selectedFeed === "binance" ? "Selected feed (Binance BTC/USDT)" : "Selected feed (Chainlink BTC/USD spot)";
+            var selectedPrice = (b.btc_current_price > 0) ? ("$" + esc(numFmt(b.btc_current_price, 2))) : "\u2014";
             var binancePrice = (b.binance_current_price > 0) ? ("$" + esc(numFmt(b.binance_current_price, 2))) : "\u2014";
-            var chainlinkFeedLine = chainlinkLabel + ": " + chainlinkPrice +
+            var selectedFeedLine = selectedLabel + ": " + selectedPrice +
               " | " + (b.btc_connected ? "ok" : "off") +
               (b.fresh_sec != null ? " \u00b7 " + Math.floor(b.fresh_sec) + "s" : "");
-            var binanceFeedLine = binanceLabel + ": " + binancePrice +
+            var binanceFeedLine = "Binance: " + binancePrice +
               " | " + (b.binance_connected ? "ok" : "off") +
               (b.binance_fresh_sec != null ? " \u00b7 " + Math.floor(b.binance_fresh_sec) + "s" : "");
-            var btcBits = [
-              chainlinkFeedLine,
-              binanceFeedLine,
+            var btcBits = [selectedFeedLine];
+            if (selectedFeed !== "binance") btcBits.push(binanceFeedLine);
+            btcBits.push(
               "Anchor $" + (b.btc_anchor_price > 0 ? esc(numFmt(b.btc_anchor_price, 2)) : "\u2014"),
               "Market Anchor $" + (b.btc_market_anchor_price > 0 ? esc(numFmt(b.btc_market_anchor_price, 2)) : "\u2014") + " (" + esc(marketAnchorSource) + ")",
-              esc(b.deviation_line || ""),
-            ];
+              esc(b.deviation_line || "")
+            );
             if (b.buffer_avg_abs_usd != null || b.buffer_avg_abs_pct != null) {
               var usdPart = b.buffer_avg_abs_usd != null ? "$" + esc(numFmt(b.buffer_avg_abs_usd, 2)) : "\u2014";
               var pctPart = b.buffer_avg_abs_pct != null ? esc(numFmt(b.buffer_avg_abs_pct, 3)) + "%" : "\u2014";
