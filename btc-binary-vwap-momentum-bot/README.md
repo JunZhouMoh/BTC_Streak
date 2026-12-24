@@ -301,15 +301,15 @@ cp .env.example .env
 | Variable | Required | Example / notes |
 |----------|----------|-----------------|
 | `PRIVATE_KEY` | **Yes** | `0x` + 64 hex chars. **Never** commit or share. |
-| `SIGNATURE_TYPE` | **Yes** | `0` = EOA (normal wallet). `1` or `2` = proxy / magic — see Polymarket docs. |
-| `FUNDER_ADDRESS` | If proxy | Your Polymarket proxy wallet address when `SIGNATURE_TYPE` is 1 or 2. |
+| `SIGNATURE_TYPE` | **Yes** | `0` = EOA, `1` = Polymarket proxy, `2` = Gnosis Safe, `3` = deposit wallet. |
+| `FUNDER_ADDRESS` | If contract wallet | Your funded wallet address when `SIGNATURE_TYPE` is 1, 2, or 3. It must match the signing key and wallet type. Deposit wallets must already be deployed. |
 | `POLY_API_KEY` | **Yes** | From CLOB API. |
 | `POLY_API_SECRET` | **Yes** | From CLOB API. |
 | `POLY_API_PASSPHRASE` | **Yes** | From CLOB API. |
 | `CHAINLINK_API_KEY` | For Chainlink feed | Data Streams **Username**; required even in simulation. |
 | `RPC_URL` | Optional | Default `https://polygon-rpc.com`, Alchemy/Infura recommended for production. |
 | `CHAIN_ID` | Optional | `137` for Polygon mainnet. |
-| `CLOB_HOST` | Optional | Usually `https://clob.polymarket.com`. |
+| `CLOB_HOST` | Optional | The unified order client supports `https://clob.polymarket.com` on chain 137. |
 | `TELEGRAM_BOT_TOKEN` | Optional | From @BotFather. |
 | `TELEGRAM_CHAT_ID` | Optional | Your numeric chat id (e.g. from @userinfobot). |
 
@@ -317,7 +317,7 @@ cp .env.example .env
 
 - Log in to Polymarket, open the **CLOB API** / developer settings, and create **API credentials** (key, secret, passphrase).  
 - Official URL referenced in the repo: [https://clob.polymarket.com](https://clob.polymarket.com)
-- Create [Chainlink Data Streams credentials](https://app.chain.link/) and use their Username as `CHAINLINK_API_KEY` for the default BTC feed. See [PolyBolt documentation](https://docs.polymarket.com/api-reference/live-data/overview).
+- The supplied configuration uses Binance BTC/USDT. If using the Chainlink feed instead, create [Chainlink Data Streams credentials](https://app.chain.link/) and use their Username as `CHAINLINK_API_KEY`. See [PolyBolt documentation](https://docs.polymarket.com/api-reference/live-data/overview).
 
 ### 7.4 Example `.env` shape (fake values)
 
