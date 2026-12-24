@@ -67,7 +67,7 @@ _HTML = """<!DOCTYPE html>
   <div class="grid">
     <div class="card"><h2>Session</h2><div id="session" class="mono"></div></div>
     <div class="card"><h2>Strategy</h2><div id="strategy"></div></div>
-    <div class="card btc"><h2>BTC / USD TWAP (Chainlink)</h2><div id="btc" class="mono"></div></div>
+    <div class="card btc"><h2 id="btcFeedTitle">BTC reference price</h2><div id="btc" class="mono"></div></div>
     <div class="card"><h2>Trading</h2><div id="trading" class="mono"></div></div>
     <div class="card controls"><h2>Telegram Streak Alert</h2><div id="streakAlertPanel" class="mono">Loading...</div></div>
     <div class="card controls"><h2>Streak-Based Buy Bot</h2><div id="streakReversalBotPanel" class="mono">Loading...</div></div>
@@ -669,6 +669,8 @@ _HTML = """<!DOCTYPE html>
           book(d.up,'up'); book(d.down,'down');
 
           var b=d.btc||{}, btcEl=document.getElementById('btc');
+          var btcFeedName=b.btc_feed_source==='binance'?'Binance BTC/USDT':'Chainlink BTC/USD spot';
+          document.getElementById('btcFeedTitle').textContent=btcFeedName;
           if(b.btc_current_price>0){
             var bits=['$'+esc(numFmt(b.btc_current_price,2)),'Anchor $'+(b.btc_anchor_price>0?esc(numFmt(b.btc_anchor_price,2)):'\u2014'),esc(b.deviation_line||'')];
             if(b.buffer_avg_abs_usd!=null||b.buffer_avg_abs_pct!=null){ var usd=b.buffer_avg_abs_usd!=null?'$'+esc(numFmt(b.buffer_avg_abs_usd,2)):'\u2014'; var pct=b.buffer_avg_abs_pct!=null?esc(numFmt(b.buffer_avg_abs_pct,3))+'%':'\u2014'; bits.push('Buffer avg(5): +/-'+usd+' (+/-'+pct+')'); }
@@ -679,7 +681,7 @@ _HTML = """<!DOCTYPE html>
               lastHtml.btc=btcHtml;
               btcEl.innerHTML=btcHtml;
             }
-          } else { btcEl.textContent='Waiting for Chainlink...'; }
+          } else { btcEl.textContent='Waiting for '+btcFeedName+'...'; }
 
           var saRun=document.getElementById('sa_current_run');
           if(saRun){ var ds=b.direction_streak||{}; saRun.textContent=(ds.length>0&&ds.direction)?(ds.length+'x '+ds.direction):'none'; }
