@@ -6,6 +6,10 @@
     "interval_minutes": 5
   },
 
+  "btc_price_feed": {
+    "provider": "binance"
+  },
+
   "strategy": {
     "min_price": 0.9,
     "max_price": 0.99,
